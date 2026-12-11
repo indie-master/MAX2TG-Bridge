@@ -1,11 +1,13 @@
 services:
   max2tg:
     build: .
+    image: max2tg-indie:0.11.5-indie.1
     restart: unless-stopped
     env_file: .env
     environment:
       LOG_DIR: /app/logs
       STATE_DIR: /app/state
+      MAX_ALLOW_INTERACTIVE_AUTH: "0"
     volumes:
       - ./logs:/app/logs
       - ./state:/app/state

@@ -15,3 +15,13 @@ throughout the image, and tests are available via `docker build --target test .`
 Keep the previous image and a stopped-service backup, including SQLite WAL.
 If a candidate refreshes/replaces a MAX token, do not blindly restart the old
 snapshot; the old session may no longer be valid.
+
+## Existing v0.9.1 installation on /opt/max2tg
+
+Use a separate clean checkout at /opt/max2tg-candidate-* and run
+`bash scripts/upgrade-v091.sh` as root. The script runs offline tests
+before downtime, copies state only with the old container stopped,
+checks migration offline, and starts a single new container. It retains
+the original directory and image. If the candidate may have modified
+credentials or the old-format queue, a failed cutover stops safely
+instead of blindly replaying old state. Never run both installations.

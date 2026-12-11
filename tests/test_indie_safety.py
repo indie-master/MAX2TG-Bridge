@@ -23,3 +23,13 @@ def test_session_guard(tmp_path):
     with sqlite3.connect(tmp_path / "session.db") as db:
         db.execute("INSERT INTO sessions VALUES ('test-only')")
     require_saved_session(settings)
+
+def test_destructive_handlers_are_not_registered():
+    from unittest.mock import MagicMock
+    from app.tg_handler import build_tg_app, _cmd_rm, _cmd_del_max, _on_del_max_callback, _on_topic_edit
+
+    app = build_tg_app("123:abc", MagicMock(), "-100", MagicMock(),
+                       allowed_user_ids={111, 222})
+    callbacks = {handler.callback for handlers in app.handlers.values() for handler in handlers}
+    assert {_cmd_rm, _cmd_del_max, _on_del_max_callback, _on_topic_edit}.isdisjoint(callbacks)
+    assert app.bot_data["allowed_user_ids"] == frozenset({111, 222})

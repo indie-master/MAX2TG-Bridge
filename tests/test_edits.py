@@ -95,11 +95,8 @@ class TestATelegramEditGoesToMax:
         assert "истекло" in update.edited_message.reply_text.await_args.args[0]
 
 
-class TestTheEditReachesItsHandler:
-    """The text handler's filter matches an edit too, and the first match
-    in a handler group wins — the edit handler has to come first."""
-
-    def test_an_edited_text_message_is_routed_to_the_edit_handler(self):
+class TestEditsDisabledInIndieBuild:
+    def test_an_edited_text_message_is_not_forwarded(self):
         app = build_tg_app("123456:AAABBBCCC", MagicMock(), str(DEFAULT_TG_CHAT_ID),
                            MagicMock())
         chat = Chat(id=DEFAULT_TG_CHAT_ID, type="supergroup")
@@ -111,7 +108,7 @@ class TestTheEditReachesItsHandler:
 
         matching = [h for h in app.handlers[0] if h.check_update(update)]
 
-        assert matching and matching[0].callback is _on_topic_edit
+        assert not matching
 
 
 class TestPyMaxClientEdit:

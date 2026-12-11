@@ -301,8 +301,7 @@ class TestBackfillSettings:
 
 
 class TestAutoAddContacts:
-    """Someone new writing in a dialog is added to the MAX contacts unless
-    switched off."""
+    """Automatic contact changes require explicit opt-in."""
 
     def test_off_by_default(self):
         assert load(BASE).auto_add_contacts is False

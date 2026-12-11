@@ -2437,7 +2437,7 @@ def build_tg_app(token: str, max_client: PyMaxClient, supergroup_id: str,
     # Any supergroup, not just the configured default — routing is decided
     # per-command (/bind, /add operate on whichever group they're called in)
     # and per-topic (TopicStore keys on (tg_chat_id, thread_id)).
-    chat_filter = filters.ChatType.SUPERGROUP
+    chat_filter = filters.ChatType.SUPERGROUP & filters.UpdateType.MESSAGE
     app.add_handler(CommandHandler("bind", _cmd_bind, filters=chat_filter))
     app.add_handler(CommandHandler("add", _cmd_add, filters=chat_filter))
     app.add_handler(CommandHandler("list", _cmd_list, filters=chat_filter))
@@ -2452,7 +2452,6 @@ def build_tg_app(token: str, max_client: PyMaxClient, supergroup_id: str,
     app.add_handler(MessageReactionHandler(_on_message_reaction))
     # Only new Telegram messages are forwarded. Destructive MAX commands
     # and automatic TG->MAX edits are intentionally not registered.
-    chat_filter = chat_filter & filters.UpdateType.MESSAGE
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND & chat_filter, _on_topic_message)
     )

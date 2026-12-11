@@ -1,3 +1,4 @@
+from contextlib import closing
 import io
 import logging
 import os
@@ -48,7 +49,7 @@ def require_saved_session(settings: Settings) -> None:
     """Check only presence, never log or return the credential."""
     path = Path(settings.max_pymax_work_dir) / settings.max_pymax_session_name
     try:
-        with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as db:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
             present = db.execute(
                 "SELECT 1 FROM sessions WHERE token IS NOT NULL AND length(token) > 0 LIMIT 1"
             ).fetchone()
