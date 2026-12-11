@@ -1,6 +1,9 @@
 import io
 import logging
+import os
+import sqlite3
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import qrcode
@@ -26,6 +29,33 @@ def _qr_fill_char() -> str:
         return "█"
     except (LookupError, UnicodeEncodeError):
         return "#"
+
+
+class ManualAuthRequired(RuntimeError):
+    """No usable saved MAX session; operator action is required."""
+
+
+def manual_auth_allowed() -> bool:
+    return os.environ.get("MAX_ALLOW_INTERACTIVE_AUTH") == "1" and sys.stdin.isatty()
+
+
+class SavedSessionOnly:
+    async def authenticate(self, app):
+        raise ManualAuthRequired("MAX saved session unavailable; automatic authentication is disabled")
+
+
+def require_saved_session(settings: Settings) -> None:
+    """Check only presence, never log or return the credential."""
+    path = Path(settings.max_pymax_work_dir) / settings.max_pymax_session_name
+    try:
+        with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as db:
+            present = db.execute(
+                "SELECT 1 FROM sessions WHERE token IS NOT NULL AND length(token) > 0 LIMIT 1"
+            ).fetchone()
+    except sqlite3.Error:
+        present = None
+    if not present:
+        raise ManualAuthRequired("MAX saved session unavailable; use explicit interactive authentication")
 
 
 class EnvPasswordProvider:
@@ -95,6 +125,9 @@ def build_pymax_client(settings: Settings, bridge_client: "PyMaxClient | None" =
         ) from exc
 
     extra_config = ExtraConfig(
+        relogin=False,
+        reconnect_delay=10.0,
+        password_max_attempts=1,
         proxy=settings.tg_proxy,
         log_level="DEBUG" if settings.debug else "INFO",
         # A login normally asks MAX only for what changed since the
@@ -108,12 +141,15 @@ def build_pymax_client(settings: Settings, bridge_client: "PyMaxClient | None" =
         sync=SyncOverrides(chats_sync=0, contacts_sync=0),
     )
 
+    auth_flow = None if manual_auth_allowed() else SavedSessionOnly()
+
     if settings.max_pymax_auth == "qr":
         return WebClient(
             work_dir=settings.max_pymax_work_dir,
             session_name=settings.max_pymax_session_name,
             extra_config=extra_config,
             qr_provider=LogQrHandler(bridge_client),
+            auth_flow=auth_flow,
         )
 
     if not settings.max_phone:
@@ -130,4 +166,5 @@ def build_pymax_client(settings: Settings, bridge_client: "PyMaxClient | None" =
         session_name=settings.max_pymax_session_name,
         extra_config=extra_config,
         password_provider=password_provider,
+        auth_flow=auth_flow,
     )

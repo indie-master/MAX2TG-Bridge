@@ -4,10 +4,8 @@
 .dockerignore
 .gitignore
 .idea/
-conftest.py
 docker-compose.yml
 Dockerfile
-pytest.ini
 README.md
 __pycache__
 *.pyc
@@ -15,6 +13,11 @@ __pycache__
 debug/
 logs/
 state/
-tests/
 app/debug
 app/logs
+
+.env.*
+*.db
+*.db-*
+*.sqlite*
+*.bak

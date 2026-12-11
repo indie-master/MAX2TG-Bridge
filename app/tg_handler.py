@@ -204,7 +204,7 @@ def _resolve_topic_target(update: Update, context: ContextTypes.DEFAULT_TYPE,
     if max_chat_id is None:
         return None
     allowed_user_ids = context.bot_data.get(ALLOWED_USER_KEY)
-    if allowed_user_ids and update.effective_user and update.effective_user.id not in allowed_user_ids:
+    if allowed_user_ids and (update.effective_user is None or update.effective_user.id not in allowed_user_ids):
         return None
     max_client: PyMaxClient | None = context.bot_data.get(MAX_CLIENT_KEY)
     return message, max_chat_id, max_client
@@ -1025,9 +1025,9 @@ async def _cmd_bind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     allowed_user_ids = context.bot_data.get(ALLOWED_USER_KEY)
-    if allowed_user_ids and update.effective_user and update.effective_user.id not in allowed_user_ids:
+    if allowed_user_ids and (update.effective_user is None or update.effective_user.id not in allowed_user_ids):
         log.warning("/bind denied for user_id=%s (not in allowed list)",
-                    update.effective_user.id)
+                    getattr(update.effective_user, "id", None))
         return
 
     args = context.args or []
@@ -1229,9 +1229,9 @@ async def _cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     allowed_user_ids = context.bot_data.get(ALLOWED_USER_KEY)
-    if allowed_user_ids and update.effective_user and update.effective_user.id not in allowed_user_ids:
+    if allowed_user_ids and (update.effective_user is None or update.effective_user.id not in allowed_user_ids):
         log.warning("/add denied for user_id=%s (not in allowed list)",
-                    update.effective_user.id)
+                    getattr(update.effective_user, "id", None))
         return
     # Primary source: the command argument itself (`/add <link-or-id>`).
     # Only an actual URL counts as the link — the argument is just as
@@ -1445,10 +1445,6 @@ HELP_TEXT = (
     "или ссылке) добавляет его в контакты сам, и тот, кто пишет тебе в "
     "личку и не состоит в контактах, добавляется автоматически "
     "(<code>MAX_AUTO_ADD_CONTACTS</code>).\n"
-    "• <code>/rm</code> — ответом на сообщение в топике: удалить его в MAX "
-    "и здесь. Отправленное через мост удаляется в MAX у всех, остальное — "
-    "только у тебя. Telegram не сообщает боту об удалении сообщений, "
-    "поэтому просто удалить сообщение в топике недостаточно.\n"
     "• <code>/read</code> — внутри топика: отметить чат прочитанным в MAX, "
     "не отвечая в нём. Telegram не сообщает боту, что ты прочитал "
     "переписку, поэтому обычно отметка уходит только вместе с ответом — "
@@ -1457,19 +1453,12 @@ HELP_TEXT = (
     "(спросит подтверждение). В самом MAX ничего не меняется. Можно и не "
     "заходя в топик: <code>/del 144</code> — по номеру топика или по id "
     "чата MAX.\n"
-    "• <code>/del_max &lt;chat_id&gt;</code> — только в основной группе: "
-    "выйти из чата в <b>самом MAX</b> — покинуть группу, отписаться от "
-    "канала или удалить диалог (только у себя, у собеседника переписка "
-    "останется). Спросит подтверждение; в MAX это необратимо. Топик "
-    "Telegram при этом остаётся — убрать его отдельно через "
-    "<code>/del</code>.\n"
     "• <code>/help</code> — эта справка.\n\n"
     "Просто пиши в любом привязанном топике — сообщение уйдёт в "
     "соответствующий чат MAX. Поддерживается жирный/курсив/зачёркнутый/"
     "подчёркнутый текст, моноширинный код, цитаты и ссылки. Фото, "
     "документы, видео и голосовые сообщения тоже передаются напрямую.\n\n"
-    "Исправил сообщение в топике — правка уйдёт и в MAX (для текстовых "
-    "сообщений; правку подписи к вложению мост не передаёт).\n\n"
+    "Удаление сообщений/чатов в MAX и автоматические правки из Telegram отключены.\n\n"
     "Как только твой ответ из топика доставлен в MAX, чат там "
     "отмечается прочитанным (статус «прочитано» для собеседника). "
     "Учти: Telegram не сообщает боту, когда ты именно <i>прочитал</i> "
@@ -1517,9 +1506,9 @@ async def _cmd_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     allowed_user_ids = context.bot_data.get(ALLOWED_USER_KEY)
-    if allowed_user_ids and update.effective_user and update.effective_user.id not in allowed_user_ids:
+    if allowed_user_ids and (update.effective_user is None or update.effective_user.id not in allowed_user_ids):
         log.warning("/list denied for user_id=%s (not in allowed list)",
-                    update.effective_user.id)
+                    getattr(update.effective_user, "id", None))
         return
 
     max_client: PyMaxClient = context.bot_data[MAX_CLIENT_KEY]
@@ -1717,9 +1706,9 @@ async def _cmd_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     _log_command(update, "del")
 
     allowed_user_ids = context.bot_data.get(ALLOWED_USER_KEY)
-    if allowed_user_ids and update.effective_user and update.effective_user.id not in allowed_user_ids:
+    if allowed_user_ids and (update.effective_user is None or update.effective_user.id not in allowed_user_ids):
         log.warning("/del denied for user_id=%s (not in allowed list)",
-                    update.effective_user.id)
+                    getattr(update.effective_user, "id", None))
         return
 
     tg_chat_id = update.effective_chat.id if update.effective_chat else None
@@ -1794,9 +1783,9 @@ async def _on_del_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
              query.data, user.id if user else None, user.username if user else None)
 
     allowed_user_ids = context.bot_data.get(ALLOWED_USER_KEY)
-    if allowed_user_ids and update.effective_user and update.effective_user.id not in allowed_user_ids:
+    if allowed_user_ids and (update.effective_user is None or update.effective_user.id not in allowed_user_ids):
         log.warning("/del callback denied for user_id=%s (not in allowed list)",
-                    update.effective_user.id)
+                    getattr(update.effective_user, "id", None))
         return
 
     parts = query.data.split(":")
@@ -1874,9 +1863,9 @@ async def _cmd_del_max(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
 
     allowed_user_ids = context.bot_data.get(ALLOWED_USER_KEY)
-    if allowed_user_ids and update.effective_user and update.effective_user.id not in allowed_user_ids:
+    if allowed_user_ids and (update.effective_user is None or update.effective_user.id not in allowed_user_ids):
         log.warning("/del_max denied for user_id=%s (not in allowed list)",
-                    update.effective_user.id)
+                    getattr(update.effective_user, "id", None))
         return
 
     args = context.args or []
@@ -1932,9 +1921,9 @@ async def _on_del_max_callback(update: Update, context: ContextTypes.DEFAULT_TYP
              query.data, user.id if user else None, user.username if user else None)
 
     allowed_user_ids = context.bot_data.get(ALLOWED_USER_KEY)
-    if allowed_user_ids and user and user.id not in allowed_user_ids:
+    if allowed_user_ids and (user is None or user.id not in allowed_user_ids):
         log.warning("/del_max callback denied for user_id=%s (not in allowed list)",
-                    user.id)
+                    getattr(user, "id", None))
         return
 
     parts = query.data.split(":")
@@ -2457,18 +2446,13 @@ def build_tg_app(token: str, max_client: PyMaxClient, supergroup_id: str,
     app.add_handler(CommandHandler("catchup", _cmd_catchup, filters=chat_filter))
     app.add_handler(CommandHandler("read", _cmd_read, filters=chat_filter))
     app.add_handler(CommandHandler("contact", _cmd_contact, filters=chat_filter))
-    app.add_handler(CommandHandler("rm", _cmd_rm, filters=chat_filter))
     app.add_handler(CommandHandler("del", _cmd_del, filters=chat_filter))
-    app.add_handler(CommandHandler("del_max", _cmd_del_max, filters=chat_filter))
     app.add_handler(CommandHandler("help", _cmd_help, filters=chat_filter))
     app.add_handler(CallbackQueryHandler(_on_del_callback, pattern=r"^del:"))
     app.add_handler(MessageReactionHandler(_on_message_reaction))
-    app.add_handler(CallbackQueryHandler(_on_del_max_callback, pattern=r"^delmax:"))
-    # Before the handlers below: they match an edit too (their filters look
-    # at the edited message), and the first match in the group wins.
-    app.add_handler(
-        MessageHandler(filters.UpdateType.EDITED_MESSAGE & chat_filter, _on_topic_edit)
-    )
+    # Only new Telegram messages are forwarded. Destructive MAX commands
+    # and automatic TG->MAX edits are intentionally not registered.
+    chat_filter = chat_filter & filters.UpdateType.MESSAGE
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND & chat_filter, _on_topic_message)
     )

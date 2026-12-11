@@ -1417,7 +1417,12 @@ class PyMaxClient:
                 ))
 
     async def run(self):
-        await self._client.start()
+        # PyMax 2.5 handles transport reconnects and propagates invalid-token
+        # errors with relogin=False. Never delete or replace the saved session.
+        try:
+            await self._client.start()
+        finally:
+            self._is_connected = False
 
     async def close(self) -> None:
         close = getattr(self._client, "close", None)

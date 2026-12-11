@@ -3,6 +3,7 @@ import concurrent.futures
 import contextlib
 import logging
 import os
+import signal
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from logging.handlers import RotatingFileHandler
@@ -13,6 +14,7 @@ from app.config import load_settings
 from app.health import start_health_server
 from app.max_listener import create_pymax_client
 from app.outbox_retry import run_outbox_retry_loop
+from app.pymax_auth import ManualAuthRequired, manual_auth_allowed, require_saved_session
 from app.tg_handler import build_tg_app
 from app.tg_sender import TelegramSender, retry_until_reachable
 from app.topics import TopicStore
@@ -97,6 +99,19 @@ async def main():
     if settings.tg_proxy:
         log.info("Using Telegram proxy: %s", settings.tg_proxy.split("@")[-1])
 
+    if settings.reply_enabled and not settings.tg_allowed_user_ids:
+        log.error("TG_ALLOWED_USER_IDS must be set when replies are enabled; stopping safely")
+        await asyncio.Event().wait()
+        return
+
+    if not manual_auth_allowed():
+        try:
+            require_saved_session(settings)
+        except ManualAuthRequired as exc:
+            log.error("%s", exc)
+            await asyncio.Event().wait()
+            return
+
     os.makedirs(settings.state_dir, exist_ok=True)
     topic_store = TopicStore(os.path.join(settings.state_dir, "topics.json"))
 
@@ -153,51 +168,65 @@ async def main():
     outbox_retry_task = asyncio.create_task(
         run_outbox_retry_loop(client, sender, max_upload_bytes)
     )
+    fatal = False
     try:
-        await client.run()
+        while True:
+            await client.run()
+            log.warning("MAX connection closed; reconnecting in 10 seconds")
+            await asyncio.sleep(10)
     except Exception:
-        log.exception("Max listener crashed")
+        fatal = True
+        log.exception("MAX stopped; automatic reauthentication is disabled")
         try:
-            # broadcast(), not send() — every routed group should see
-            # this, not just the default one (same reasoning as the
-            # connection-lost/restored notices above).
-            await sender.broadcast(
-                "❌ <b>Max:</b> не удалось подключиться/авторизоваться. "
-                "Бот перезапустится через 30 секунд."
-            )
+            await asyncio.wait_for(sender.broadcast(
+                "❌ <b>Max:</b> подключение остановлено. Требуется проверка оператором."
+            ), timeout=10)
         except Exception:
-            log.exception("Failed to notify Telegram about Max listener crash")
-        raise
+            log.warning("Could not notify Telegram about MAX failure")
     finally:
         log.info("Shutting down...")
-        telegram_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await telegram_task
-        outbox_retry_task.cancel()
-        try:
-            await outbox_retry_task
-        except asyncio.CancelledError:
-            pass
+        for task in (telegram_task, outbox_retry_task):
+            task.cancel()
+        await asyncio.gather(telegram_task, outbox_retry_task, return_exceptions=True)
+        with contextlib.suppress(Exception):
+            await client.close()
         if tg_app:
-            await tg_app.updater.stop()
-            await tg_app.stop()
-            await tg_app.shutdown()
+            if tg_app.updater and tg_app.updater.running:
+                with contextlib.suppress(Exception):
+                    await tg_app.updater.stop()
+            if tg_app.running:
+                with contextlib.suppress(Exception):
+                    await tg_app.stop()
+            with contextlib.suppress(Exception):
+                await tg_app.shutdown()
         if health_runner:
-            await health_runner.cleanup()
-        await sender.stop()
-        await client.outbox.close()
+            with contextlib.suppress(Exception):
+                await health_runner.cleanup()
+        with contextlib.suppress(Exception):
+            await sender.stop()
+        with contextlib.suppress(Exception):
+            await client.outbox.close()
+
+    if fatal:
+        if manual_auth_allowed():
+            raise SystemExit(1)
+        # Keep the container unhealthy but alive. Docker must not retry an
+        # authentication error indefinitely; a deliberate restart is required.
+        await asyncio.Event().wait()
+
+
+async def _run():
+    task = asyncio.current_task()
+    loop = asyncio.get_running_loop()
+    loop.add_signal_handler(signal.SIGTERM, task.cancel)
+    try:
+        await main()
+    finally:
+        loop.remove_signal_handler(signal.SIGTERM)
 
 
 if __name__ == "__main__":
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
     try:
-        loop.run_until_complete(main())
-    except KeyboardInterrupt:
+        asyncio.run(_run())
+    except (KeyboardInterrupt, asyncio.CancelledError):
         log.info("Stopped.")
-    finally:
-        try:
-            loop.run_until_complete(loop.shutdown_asyncgens())
-        except Exception:
-            pass
-        loop.close()

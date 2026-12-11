@@ -61,6 +61,7 @@ def test_builds_sms_client(monkeypatch):
     extra_config = client.kwargs["extra_config"]
     assert extra_config.kwargs["proxy"] == "socks5://127.0.0.1:1080"
     assert extra_config.kwargs["log_level"] == "DEBUG"
+    assert extra_config.kwargs["relogin"] is False
 
 
 def test_builds_qr_web_client(monkeypatch):

@@ -304,8 +304,8 @@ class TestAutoAddContacts:
     """Someone new writing in a dialog is added to the MAX contacts unless
     switched off."""
 
-    def test_on_by_default(self):
-        assert load(BASE).auto_add_contacts is True
+    def test_off_by_default(self):
+        assert load(BASE).auto_add_contacts is False
 
     @pytest.mark.parametrize("value", ["false", "0", "no", "off", "FALSE"])
     def test_can_be_switched_off(self, value):

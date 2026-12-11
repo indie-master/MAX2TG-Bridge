@@ -38,7 +38,7 @@ class Settings:
     catchup_limit: int = 50
     # Someone not in the MAX contacts writing in a one-to-one chat is
     # added to them (see max_listener).
-    auto_add_contacts: bool = True
+    auto_add_contacts: bool = False
 
 
 def _parse_chat_routes(raw: str | None) -> dict[str, int]:
@@ -167,5 +167,5 @@ def load_settings() -> Settings:
         catchup_enabled=os.environ.get("MAX_CATCHUP", "").lower() in ("1", "true", "yes"),
         catchup_limit=min(_int_env("MAX_CATCHUP_LIMIT", 50), 200),
         auto_add_contacts=os.environ.get("MAX_AUTO_ADD_CONTACTS", "").lower()
-        not in ("0", "false", "no", "off"),
+        in ("1", "true", "yes", "on"),
     )
