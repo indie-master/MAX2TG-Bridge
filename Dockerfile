@@ -18,7 +18,10 @@ FROM base AS test
 COPY tests /app/tests
 COPY conftest.py pytest.ini /app/
 RUN pip install --no-cache-dir pytest pytest-asyncio pytest-timeout
-RUN --network=none python -m pytest -q --timeout=45
+# pytest can finish while upstream tests leave an aiosqlite worker alive.
+# Preserve the actual pytest return code, bypass only interpreter shutdown,
+# and bound the whole suite in case pytest itself fails to return.
+RUN --network=none timeout -k 5s 90s python -c "import os, sys, pytest; rc = pytest.main(['-q', '--timeout=45']); sys.stdout.flush(); sys.stderr.flush(); os._exit(int(rc))"
 
 FROM base AS runtime
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \

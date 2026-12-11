@@ -100,10 +100,10 @@ class TestRm:
         max_client.delete_message.assert_not_awaited()
         assert "Не нашёл" in update.message.reply_text.await_args.args[0]
 
-    def test_help_mentions_it(self):
+    def test_help_does_not_advertise_disabled_delete_command(self):
         from app.tg_handler import HELP_TEXT
 
-        assert "/rm" in HELP_TEXT
+        assert "/rm" not in HELP_TEXT
 
 
 class TestPyMaxClientDelete:
