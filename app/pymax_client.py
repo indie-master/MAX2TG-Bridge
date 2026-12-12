@@ -1717,7 +1717,22 @@ class PyMaxClient:
                 call = self._client.add_reaction(int(chat_id), int(message_id), emoji)
             else:
                 call = self._client.remove_reaction(int(chat_id), int(message_id))
-            await asyncio.wait_for(call, timeout=USER_LOOKUP_TIMEOUT)
+            result = await asyncio.wait_for(call, timeout=USER_LOOKUP_TIMEOUT)
+            # A successful transport call alone does not prove that MAX
+            # applied the reaction. The pinned API returns None when the
+            # response contains no reactionInfo. Read it back in that case.
+            if result is None:
+                values = await asyncio.wait_for(
+                    self._client.get_reactions(int(chat_id), [int(message_id)]),
+                    timeout=USER_LOOKUP_TIMEOUT)
+                result = (values or {}).get(str(message_id))
+            actual = getattr(result, "your_reaction", None)
+            def normalize(value):
+                return value.replace("\ufe0f", "") if isinstance(value, str) else None
+            if result is None or normalize(actual) != normalize(emoji):
+                log.warning("MAX reaction not confirmed on message %s in chat %s",
+                            message_id, chat_id)
+                return False
         except Exception as exc:
             log.warning("MAX refused reaction %r on message %s in chat %s: %s",
                         emoji, message_id, chat_id, exc)

@@ -394,3 +394,33 @@ def test_real_pymax_media_wire_payloads():
     assert items[0]["_type"]=="AUDIO" and items[0]["audioId"]==12
     assert items[1]["_type"]=="VIDEO" and items[1]["videoType"]==1
     assert items[2]["_type"]=="FILE" and items[2]["fileId"]==14
+
+
+@pytest.mark.parametrize("kind,expected", [("voice","audio"),("video_note","video"),("video",None),("document",None)])
+def test_native_media_fallback_only_for_explicit_rejection(kind,expected):
+    from app.tg_handler import _rejected_native_media_fallback
+    spec={"kind":kind,"file_id":"original"}
+    result=_rejected_native_media_fallback([spec],{"_max_error":{"code":"video.not.found"}})
+    assert (result["kind"] if result else None)==expected
+    if result:
+        assert result["file_id"]=="original"
+    assert _rejected_native_media_fallback([spec],{"_max_error":{"message":"timeout"}}) is None
+    assert _rejected_native_media_fallback([spec,spec],{"_max_error":{"code":"video.not.found"}}) is None
+
+
+@pytest.mark.asyncio
+async def test_native_note_rejection_delivers_regular_video_once(monkeypatch):
+    from app import tg_handler
+    client=MagicMock(send_message=AsyncMock(side_effect=[
+        {"_max_error":{"code":"video.not.found"}},{"id":123}]))
+    upload=AsyncMock(side_effect=["note","video"])
+    surface=AsyncMock(return_value=True)
+    monkeypatch.setattr(tg_handler,"_upload_media_by_spec",upload)
+    monkeypatch.setattr(tg_handler,"_surface_send_result",surface)
+    ok=await tg_handler._deliver_tg_media(MagicMock(),client,42,10000,"",[],
+        [{"kind":"video_note","file_id":"original"}],notify=AsyncMock(),
+        tg_chat_id=-100,tg_message_id=7)
+    assert ok
+    assert [call.args[1]["kind"] for call in upload.await_args_list]==["video_note","video"]
+    assert client.send_message.await_count==2
+    surface.assert_awaited_once()

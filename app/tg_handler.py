@@ -10,6 +10,7 @@ from typing import Any
 from telegram import (InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Update,
                       Animation, Sticker, Poll, Location, Contact, Dice)
 from telegram.constants import MessageEntityType
+from pymax.exceptions import ApiError
 from telegram.error import BadRequest, NetworkError
 from telegram.ext import (
     Application,
@@ -745,10 +746,40 @@ async def _deliver_tg_media(bot, max_client, max_chat_id, max_upload_bytes,
         await notify("⚠️ Ошибка при отправке в Max. Повторю попытку позже.")
         return False
 
+    # A freshly uploaded, locally owned voice/note was explicitly refused
+    # by MSG_SEND. Do not replay the same broken native representation.
+    # Never do this after a timeout or for ordinary/remote videos.
+    fallback = _rejected_native_media_fallback(specs, resp)
+    if fallback is not None:
+        log.warning("Native MAX media rejected (kind=%s); using %s representation",
+                    specs[0].get("kind"), fallback["kind"])
+        return await _deliver_tg_media(
+            bot, max_client, max_chat_id, max_upload_bytes, caption, elements,
+            [fallback], notify=notify, tg_chat_id=tg_chat_id,
+            tg_message_id=tg_message_id, warn_transient=warn_transient,
+            reply_tg_message_id=reply_tg_message_id,
+        )
+
     return await _surface_send_result(
         resp, bot=bot, tg_chat_id=tg_chat_id, tg_message_id=tg_message_id,
         notify=notify, max_client=max_client, max_chat_id=max_chat_id,
     )
+
+
+def _rejected_native_media_fallback(specs, response):
+    if len(specs) != 1 or not isinstance(response, dict):
+        return None
+    err = response.get("_max_error")
+    if not isinstance(err, dict) or err.get("code") not in (
+        "video.not.found", "errors.process.attachment.video.not.ready",
+    ):
+        return None
+    spec = specs[0]
+    if spec.get("kind") == "video_note":
+        return {**spec, "kind": "video", "filename": "video_note.mp4", "mimetype": "video/mp4"}
+    if spec.get("kind") == "voice":
+        return {**spec, "kind": "audio", "filename": "voice.ogg", "mimetype": "audio/ogg"}
+    return None
 
 
 async def _send_topic_media_messages(messages, max_chat_id, max_client, max_upload_bytes, bot, *,
@@ -957,7 +988,15 @@ async def _poll_action(update, context, *, refresh=False, answer_id=None):
                 ids = [answer_id]
             else:
                 ids = poll_selection(poll, [int(n) for n in context.args or []])
-            poll = await client.vote_on_poll(pair[0], pair[1], poll, ids)
+            try:
+                poll = await client.vote_on_poll(pair[0], pair[1], poll, ids)
+            except ApiError as exc:
+                if str(exc.error) != "poll.already.voted":
+                    raise
+                await respond("Этот аккаунт MAX уже проголосовал. Повторный голос не принят.")
+                poll = await client.fetch_poll(pair[0], pair[1])
+                if poll is None:
+                    return
             if poll is None:
                 await respond("MAX не подтвердил голос. Проверь результаты перед повтором.")
                 return

@@ -194,8 +194,8 @@ class TestPyMaxClientReactions:
     def _client(self):
         client = PyMaxClient.__new__(PyMaxClient)
         client._client = MagicMock()
-        client._client.add_reaction = AsyncMock()
-        client._client.remove_reaction = AsyncMock()
+        client._client.add_reaction = AsyncMock(return_value=MagicMock(your_reaction="🔥"))
+        client._client.remove_reaction = AsyncMock(return_value=MagicMock(your_reaction=None))
         return client
 
     async def test_a_reaction_is_added(self):
@@ -225,3 +225,13 @@ class TestPyMaxClientReactions:
 
         assert await client.max_message_pair(TG_CHAT, 55) == (MAX_CHAT, 117000000000000001)
         await client.outbox.close()
+
+
+async def test_reaction_no_response_requires_readback():
+    client = TestPyMaxClientReactions()._client()
+    client._client.add_reaction.return_value = None
+    client._client.get_reactions = AsyncMock(return_value={"1": MagicMock(your_reaction="❤")})
+    assert await client.set_reaction(MAX_CHAT,1,"❤️")
+    client._client.get_reactions.assert_awaited_once_with(MAX_CHAT,[1])
+    client._client.get_reactions.return_value = {"1": MagicMock(your_reaction=None)}
+    assert not await client.set_reaction(MAX_CHAT,1,"❤️")
