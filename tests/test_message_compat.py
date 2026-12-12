@@ -70,9 +70,9 @@ async def test_native_location_and_contact():
 
 @pytest.mark.asyncio
 async def test_tg_poll_to_real_pymax_model():
-    poll=Poll(id="p",question="Q",options=[PollOption("A",0),PollOption("B",0)],
+    poll=Poll(id="p",question="Q",options=[PollOption("A",0,persistent_id="a"),PollOption("B",0,persistent_id="b")],
               total_voter_count=0,is_closed=False,is_anonymous=True,type="regular",
-              allows_multiple_answers=True)
+              allows_multiple_answers=True,allows_revoting=False,members_only=False)
     message=Message(1,datetime.now(timezone.utc),Chat(-100,"supergroup"),poll=poll)
     spec=_media_spec_from_message(message)
     assert spec["settings"]==3
@@ -97,3 +97,89 @@ def test_destructive_opt_in_with_acl():
     assert {_cmd_rm,_cmd_del_max,_on_topic_edit}<=handlers
     app=build_tg_app("123:abc",MagicMock(),"-100",MagicMock(),allow_message_delete=True)
     assert _cmd_rm not in {h.callback for hs in app.handlers.values() for h in hs}
+
+
+@pytest.mark.asyncio
+async def test_poll_callback_acl_and_chat_binding():
+    from types import SimpleNamespace as NS
+    from app.tg_handler import _on_poll_callback
+    msg=NS(chat_id=-100,message_id=77,message_thread_id=2,is_topic_message=True)
+    query=NS(message=msg,data="mp:v:12",answer=AsyncMock())
+    update=NS(callback_query=query,effective_user=NS(id=33,is_bot=False))
+    store=MagicMock()
+    store.chat_for_topic.return_value=42
+    client=MagicMock()
+    client.max_message_pair=AsyncMock(return_value=(99,5))
+    client.fetch_poll=AsyncMock(return_value=POLL)
+    client.vote_on_poll=AsyncMock(return_value=POLL)
+    ctx=NS(bot_data={"allowed_user_ids":{11,22},"topic_store":store,"max_client":client},
+           bot=NS(send_message=AsyncMock(),edit_message_text=AsyncMock()))
+    await _on_poll_callback(update,ctx)
+    query.answer.assert_awaited_once()
+    client.fetch_poll.assert_not_awaited()
+    update.effective_user.id=22
+    await _on_poll_callback(update,ctx)
+    client.fetch_poll.assert_not_awaited()
+    client.max_message_pair.return_value=(42,5)
+    await _on_poll_callback(update,ctx)
+    client.vote_on_poll.assert_awaited_once_with(42,5,POLL,[12])
+    ctx.bot.edit_message_text.assert_awaited_once()
+    query.data="mp:r"
+    await _on_poll_callback(update,ctx)
+    assert client.vote_on_poll.await_count==1
+    assert ctx.bot.edit_message_text.await_count==2
+
+
+@pytest.mark.asyncio
+async def test_gif_and_note_route_without_flattening():
+    from types import SimpleNamespace as NS
+    c=NS(download_file=AsyncMock(return_value=b"GIF89a!"),
+         download_video_url=AsyncMock(return_value="https://i.oneme.ru/video"))
+    s=NS(send_animation=AsyncMock(return_value=NS(message_id=7)),
+         send_video_note=AsyncMock(return_value=NS(message_id=8)),
+         send=AsyncMock(),send_photo=AsyncMock(),send_video=AsyncMock())
+    await _send_attach({"_type":"PHOTO","baseUrl":"https://i.oneme.ru/gif"},c,s,"H",thread_id=2)
+    s.send_animation.assert_awaited_once()
+    s.send_photo.assert_not_awaited()
+    c.download_file.return_value=b"mp4"
+    await _send_attach({"_type":"VIDEO","videoId":12,"videoType":1},c,s,"H",thread_id=2,
+                       msg=NS(chat_id=42,message_id="5"))
+    s.send_video_note.assert_awaited_once()
+    s.send_video.assert_not_awaited()
+    s.send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_sticker_preserves_bytes_and_animation_upload(monkeypatch):
+    from app import tg_handler
+    from PIL import Image
+    import io
+    buf=io.BytesIO()
+    Image.new("RGBA",(8,8),(255,0,0,255)).save(buf,format="WEBP")
+    download=AsyncMock(return_value=buf.getvalue())
+    monkeypatch.setattr(tg_handler,"_download_tg_file_by_id",download)
+    c=MagicMock(upload_photo=AsyncMock(),upload_file=AsyncMock(),upload_video=AsyncMock())
+    await _upload_media_by_spec(MagicMock(),{"kind":"sticker","file_id":"x","mimetype":"image/webp"},c,42,100000)
+    assert c.upload_photo.await_args.args[0].startswith(b"\x89PNG")
+    assert c.upload_photo.await_args.kwargs["filename"]=="sticker.png"
+    download.return_value=b"animated"
+    await _upload_media_by_spec(MagicMock(),{"kind":"sticker","file_id":"y","filename":"sticker.tgs",
+                                             "mimetype":"application/x-tgsticker"},c,42,100000)
+    c.upload_file.assert_awaited_once()
+    assert c.upload_file.await_args.args[0]==b"animated"
+    await _upload_media_by_spec(MagicMock(),{"kind":"animation","file_id":"z","mimetype":"video/mp4"},c,42,100000)
+    c.upload_video.assert_awaited_once()
+
+
+def test_flags_from_environment(monkeypatch):
+    from app.config import load_settings
+    monkeypatch.setenv("TG_BOT_TOKEN","123:abc")
+    monkeypatch.setenv("TG_CHAT_ID","-100")
+    monkeypatch.setenv("MAX_PYMAX_AUTH","qr")
+    for key in ("MAX_ALLOW_MESSAGE_DELETE","MAX_ALLOW_CHAT_DELETE","MAX_ALLOW_MESSAGE_EDIT"):
+        monkeypatch.delenv(key,raising=False)
+    s=load_settings()
+    assert not (s.allow_message_delete or s.allow_chat_delete or s.allow_message_edit)
+    monkeypatch.setenv("MAX_ALLOW_MESSAGE_EDIT","true")
+    s=load_settings()
+    assert s.allow_message_edit and not s.allow_message_delete and not s.allow_chat_delete

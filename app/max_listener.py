@@ -137,8 +137,12 @@ async def _try_send_media_group(
                 data = await client.download_file(url) if url else None
                 if not data:
                     return None
+                if data[:6] in (b"GIF87a", b"GIF89a"):
+                    return None  # animation must not become a still album image
                 items.append(("photo", data, f"photo-{index + 1}.jpg"))
             else:
+                if attach.get("videoType", attach.get("video_type")) == 1:
+                    return None  # round videos have a separate Telegram API
                 video_id = attach.get("videoId")
                 if video_id is None:
                     return None
@@ -188,6 +192,17 @@ async def _resolve_file_download_url(
     if file_id is None or msg is None or not msg.message_id:
         return None
     return await client.resolve_file_url(msg.chat_id, msg.message_id, file_id)
+
+
+async def _native_header(sender, sent, header, thread_id, chat_id):
+    """Native stickers, contacts, locations and notes cannot carry captions."""
+    if sent is not None and header:
+        try:
+            await sender.send(header, message_thread_id=thread_id, chat_id=chat_id,
+                              reply_to_message_id=sent.message_id)
+        except Exception:
+            log.warning("Native message delivered but its context could not be sent")
+    return sent
 
 
 async def _send_attach(
@@ -280,6 +295,8 @@ async def _send_attach(
                 sent = None
                 if attach.get("videoType", attach.get("video_type")) == 1:
                     sent = await sender.send_video_note(data, message_thread_id=thread_id, chat_id=chat_id)
+                    if sent:
+                        return await _native_header(sender, sent, header_text, thread_id, chat_id)
                 if sent is None:
                     sent = await sender.send_video(data, caption=header_text, filename=f"{video_id}.mp4",
                                                    message_thread_id=thread_id, chat_id=chat_id)
@@ -344,6 +361,8 @@ async def _send_attach(
                                                        message_thread_id=thread_id, chat_id=chat_id)
                 else:
                     sent = await sender.send_sticker(data, message_thread_id=thread_id, chat_id=chat_id)
+                    if sent:
+                        return await _native_header(sender, sent, header_text, thread_id, chat_id)
                 if sent:
                     return sent
                 sent = await sender.send_document(data, caption=header_text, filename="sticker.webp",
@@ -370,7 +389,7 @@ async def _send_attach(
         if pair is not None:
             sent = await sender.send_location(*pair, message_thread_id=thread_id, chat_id=chat_id)
             if sent:
-                return sent
+                return await _native_header(sender, sent, header_text, thread_id, chat_id)
             return await sender.send(f"{header_text}\n📍 {pair[0]}, {pair[1]}",
                                      message_thread_id=thread_id, chat_id=chat_id)
         return await sender.send(f"{header_text}\n<i>[геолокация: координаты недоступны]</i>",
@@ -381,7 +400,7 @@ async def _send_attach(
         if phone:
             sent = await sender.send_contact(phone, name, message_thread_id=thread_id, chat_id=chat_id)
             if sent:
-                return sent
+                return await _native_header(sender, sent, header_text, thread_id, chat_id)
         text = f"{header_text}\n👤 {escape(name)}"
         if phone:
             text += f" — {escape(phone)}"
@@ -466,7 +485,11 @@ async def _handle_linked_message(
             else:
                 cap = full_header
             try:
-                result = await _send_attach(attach, client, sender, cap, thread_id=thread_id, msg=msg, chat_id=chat_id)
+                if attach.get("_type") == "POLL":
+                    result = await sender.send(f"{cap}\n{render_poll(attach, instruction=False)}",
+                                               message_thread_id=thread_id, chat_id=chat_id)
+                else:
+                    result = await _send_attach(attach, client, sender, cap, thread_id=thread_id, msg=msg, chat_id=chat_id)
                 if result is not None:
                     last_message = result
             except Exception:
@@ -1300,6 +1323,10 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
                     result = await _send_attach(attach, client, sender, cap, thread_id=thread_id, msg=msg, chat_id=target_chat_id)
                     if result is not None:
                         last_message = result
+                        if attach.get("_type") == "POLL":
+                            await client.remember_tg_anchor(msg.chat_id, target_chat_id,
+                                                            result.message_id,
+                                                            max_message_id=msg.message_id)
                 except Exception:
                     log.exception(
                         "Failed to forward attach _type=%s",

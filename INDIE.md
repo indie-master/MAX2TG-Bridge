@@ -30,7 +30,7 @@ instead of blindly replaying old state. Never run both installations.
 
 - Incoming poll snapshots, actual MAX voting via reply /vote and single-choice buttons,
   explicit refresh via /poll. One shared MAX account means one shared vote.
-- Standard Telegram polls can create MAX polls; quiz conversion is explicitly rejected.
+- Standard Telegram polls can create MAX polls; closed, quiz or members-only polls are rendered as text.
 - MAX formatting uses validated UTF-16 offsets; ordinary text/emoji preserved.
 - Incoming GIFs, video notes, contacts and coordinates use Telegram native APIs where available.
 - Telegram stickers and animations use image/video/file fallbacks (not native MAX stickers).

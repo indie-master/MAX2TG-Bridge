@@ -544,8 +544,10 @@ def _media_spec_from_message(message) -> dict | None:
         return {"kind":"poll", "title":poll.question,
                 "answers":[o.text for o in poll.options],
                 "settings":(1 if poll.is_anonymous else 0) |
-                           (2 if poll.allows_multiple_answers else 0),
-                "quiz": poll.type == "quiz", "closed": poll.is_closed}
+                           (2 if poll.allows_multiple_answers else 0) |
+                           (4 if poll.allows_revoting else 0),
+                "quiz": poll.type == "quiz", "closed": poll.is_closed,
+                "members_only":poll.members_only}
     animation = getattr(message, "animation", None)
     if isinstance(animation, Animation):
         return {"kind":"animation", "file_id":animation.file_id,
@@ -594,10 +596,10 @@ async def _upload_media_by_spec(bot, spec: dict, max_client, max_chat_id, max_up
         from pymax.types.domain.attachments import Poll as MaxPoll, PollAnswer, PollFlags
         answers = spec.get("answers")
         title = spec.get("title")
-        if spec.get("quiz") or spec.get("closed") or not isinstance(title,str) or not title or not isinstance(answers,list) or not 2 <= len(answers) <= 12 or not all(isinstance(a,str) and a for a in answers):
+        if spec.get("quiz") or spec.get("closed") or spec.get("members_only") or not isinstance(title,str) or not title or not isinstance(answers,list) or not 2 <= len(answers) <= 12 or not all(isinstance(a,str) and a for a in answers):
             raise TgFileUnavailable("Викторина, закрытый опрос или его параметры не поддерживаются MAX.")
         return MaxPoll(title=title, answers=[PollAnswer(text=a) for a in answers],
-                       settings=PollFlags(spec.get("settings",0) & 3))
+                       settings=PollFlags(spec.get("settings",0) & 7))
     file_id = spec.get("file_id")
     if not kind or not file_id:
         return None
@@ -625,7 +627,8 @@ async def _upload_media_by_spec(bot, spec: dict, max_client, max_chat_id, max_up
                     out = io.BytesIO()
                     im.convert("RGBA").save(out, format="PNG")
                     if out.tell() <= max_upload_bytes:
-                        return await max_client.upload_photo(out.getvalue(), chat_id=max_chat_id)
+                        return await max_client.upload_photo(out.getvalue(), chat_id=max_chat_id,
+                                                             filename="sticker.png", mimetype="image/png")
             except (OSError, ValueError):
                 pass
         return await max_client.upload_file(data, chat_id=max_chat_id,
@@ -889,7 +892,7 @@ async def _poll_action(update, context, *, refresh=False, answer_id=None):
     message = query.message if query else update.message
     user = update.effective_user
     allowed = context.bot_data.get(ALLOWED_USER_KEY)
-    if not message or not user or not allowed or user.id not in allowed or user.is_bot:
+    if not message or not getattr(message,"is_topic_message",False) or not user or not allowed or user.id not in allowed or user.is_bot:
         if query:
             await query.answer("Нет доступа.", show_alert=True)
         return
@@ -907,11 +910,11 @@ async def _poll_action(update, context, *, refresh=False, answer_id=None):
     if max_chat is None or not client or not reply_id:
         await respond("Ответь на сообщение с опросом MAX.")
         return
-    pair = await client.max_message_pair(tg_chat_id, reply_id)
-    if not pair or str(pair[0]) != str(max_chat):
-        await respond("Не найдена привязка опроса MAX.")
-        return
     try:
+        pair = await client.max_message_pair(tg_chat_id, reply_id)
+        if not pair or str(pair[0]) != str(max_chat):
+            await respond("Не найдена привязка опроса MAX.")
+            return
         poll = await client.fetch_poll(pair[0], pair[1])
         if poll is None:
             await respond("Опрос MAX недоступен.")
@@ -997,6 +1000,13 @@ async def _on_topic_media(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await message.reply_text("⚠️ Max клиент не подключён.")
         return
 
+    poll = getattr(message,"poll",None)
+    if isinstance(poll,Poll) and (poll.type == "quiz" or poll.is_closed or poll.members_only or
+                                 not 2 <= len(poll.options) <= 12):
+        lines=["📊 "+poll.question, "Опрос Telegram (текстовая копия, не голосование MAX)."]
+        lines.extend(f"{i}. {o.text} — {o.voter_count} голос." for i,o in enumerate(poll.options,1))
+        lines.append(f"Всего голосов: {poll.total_voter_count}")
+        return await _on_topic_message(update,context,text_override="\n".join(lines))
     max_upload_bytes = context.bot_data.get(MAX_UPLOAD_BYTES_KEY, DEFAULT_MAX_UPLOAD_BYTES)
     media_group_id = message.media_group_id
     if media_group_id:

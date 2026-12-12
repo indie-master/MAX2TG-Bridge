@@ -111,7 +111,8 @@ def render_poll(attach,instruction=True):
     state=attach.get("state")
     state=state if isinstance(state,dict) else {}
     counts={}
-    for r in state.get("result") or []:
+    results=state.get("result")
+    for r in results if isinstance(results,list) else []:
         if isinstance(r,dict):
             k=answer_id(r)
             n=r.get("voteCount",r.get("vote_count"))
@@ -130,6 +131,12 @@ def render_poll(attach,instruction=True):
         parts.append("Опрос закрыт.")
     elif instruction:
         parts.append("Ответь: /vote 1"+(" 3" if flags&2 else "")+" (номер варианта). /poll — результаты.")
+    if flags & 1:
+        parts.append("Анонимный опрос.")
+    if flags & 2:
+        parts.append("Можно выбрать несколько вариантов.")
+    if flags & 16:
+        parts.append("Викторина MAX.")
     parts.append("<i>Голосование в MAX от общего аккаунта.</i>")
     return "\n".join(parts)
 
