@@ -65,9 +65,176 @@ ATTACHMENT_LABELS = {
 
 def _attachment_failure(attach: dict) -> str:
     atype = attach.get("_type", "")
+    if atype == "UNSUPPORTED" and attach.get("audioId") is not None:
+        return "🎙 <i>[голосовое сообщение — не удалось загрузить]</i>"
+    return ATTACHMENT_LABELS.get(
+        atype,
+        f"📎 <i>[вложение {escape(atype or 'неизвестного типа')} — не удалось загрузить]</i>",
+    )
+
+
+def _header(sender_label: str, chat_label: str, is_dm: bool,
+            is_manual_self: bool = False) -> str:
+    if is_manual_self:
+        # Typed on your own phone/other MAX client, not through the bridge.
+        return "📱 <b>Вы (с телефона)</b>" if is_dm else f"📱 <b>Вы (с телефона)</b> в {chat_label}"
+    if is_dm:
+        return f"✉ <b>{sender_label}</b>"
+    return f"💬 <b>{chat_label}</b> | {sender_label}"
+
+
+def _extract_photo_url(attach: dict) -> str | None:
+    """Extract the best available URL for a PHOTO attachment."""
+    return attach.get("baseUrl") or attach.get("url")
+
+
+def _extract_file_url(attach: dict) -> str | None:
+    """Extract download URL for a FILE attachment (url field takes priority)."""
+    url = attach.get("url")
+    if url and url.startswith("http"):
+        return url
+    return None
+
+
+def _guess_media_kind(filename: str) -> str:
+    name_lower = filename.lower()
+    for ext in PHOTO_EXTENSIONS:
+        if name_lower.endswith(ext):
+            return "photo"
+    for ext in VIDEO_EXTENSIONS:
+        if name_lower.endswith(ext):
+            return "video"
+    return "document"
+
+
+async def _try_send_media_group(
+    attaches: list[dict],
+    client: PyMaxClient,
+    sender: TelegramSender,
+    caption: str,
+    thread_id: int | None,
+    msg: MaxMessage,
+    target_chat_id: str | int | None = None,
+):
+    """Group compatible MAX attachments into one Telegram album.
+
+    Returns the sent Telegram ``Message`` on success (so callers can track
+    it the same way as any other forwarded message, for read-receipt
+    mirroring), ``False`` if we had everything downloaded but Telegram
+    itself failed to send the album, or ``None`` if grouping wasn't
+    attempted at all (fewer than 2 attaches, unsupported mix of types, or
+    a download failed) — callers fall back to sending attachments one by
+    one in that case.
+    """
+    if len(attaches) < 2:
+        return None
+
+    types = {attach.get("_type") for attach in attaches}
+    if types <= {"PHOTO", "VIDEO"}:
+        items: list[tuple[str, bytes, str]] = []
+        for index, attach in enumerate(attaches):
+            if attach.get("_type") == "PHOTO":
+                url = _extract_photo_url(attach)
+                data = await client.download_file(url) if url else None
+                if not data:
+                    return None
+                if data[:6] in (b"GIF87a", b"GIF89a"):
+                    return None  # animation must not become a still album image
+                items.append(("photo", data, f"photo-{index + 1}.jpg"))
+            else:
+                if attach.get("videoType", attach.get("video_type")) == 1:
+                    return None  # round videos have a separate Telegram API
+                video_id = attach.get("videoId")
+                if video_id is None:
+                    return None
+                url = await client.download_video_url(
+                    video_id, chat_id=msg.chat_id, message_id=msg.message_id
+                )
+                data = await client.download_file(url) if url else None
+                if not data:
+                    return None
+                items.append(("video", data, f"{video_id}.mp4"))
+        sent = await sender.send_media_group(
+            items, caption=caption, message_thread_id=thread_id, chat_id=target_chat_id
+        )
+        return sent if sent is not None else False
+
+    if types == {"FILE"}:
+        items = []
+        for attach in attaches:
+            name = attach.get("name") or "file"
+            url = _extract_file_url(attach)
+            if not url and attach.get("fileId") is not None:
+                url = await client.resolve_file_url(
+                    msg.chat_id, msg.message_id, attach["fileId"]
+                )
+            data = await client.download_file(url) if url else None
+            if not data:
+                return None
+            items.append(("document", data, name))
+        sent = await sender.send_media_group(
+            items, caption=caption, message_thread_id=thread_id, chat_id=target_chat_id
+        )
+        return sent if sent is not None else False
+
+    return None
+
+
+async def _resolve_file_download_url(
+    attach: dict, client: PyMaxClient, msg: MaxMessage | None,
+) -> str | None:
+    """FILE attaches sometimes arrive with only a ``fileId`` and no direct
+    ``url`` — resolve it via PyMax's native file-URL resolver, same as we
+    already do for audio/video."""
+    direct = _extract_file_url(attach)
+    if direct:
+        return direct
+    file_id = attach.get("fileId")
+    if file_id is None or msg is None or not msg.message_id:
+        return None
+    return await client.resolve_file_url(msg.chat_id, msg.message_id, file_id)
+
+
+async def _native_header(sender, sent, header, thread_id, chat_id):
+    """Native stickers, contacts, locations and notes cannot carry captions."""
+    if sent is not None and header:
+        try:
+            await sender.send(header, message_thread_id=thread_id, chat_id=chat_id,
+                              reply_to_message_id=sent.message_id)
+        except Exception:
+            log.warning("Native message delivered but its context could not be sent")
+    return sent
+
+
+async def _send_attach(
+    attach: dict,
+    client: PyMaxClient,
+    sender: TelegramSender,
+    header_text: str,
+    thread_id: int | None = None,
+    msg: MaxMessage | None = None,
+    chat_id: str | int | None = None,
+):
+    """Process and send a single attachment. Returns the sent Telegram
+    Message (for read-receipt/reaction tracking), or None if unhandled."""
+    atype = attach.get("_type", "")
+    log.info("Processing attach _type=%s keys=%s", atype, list(attach.keys()))
+
+    if atype == "CONTROL":
+        return None
+    if atype == "POLL":
+        return await sender.send(f"{header_text}\n{render_poll(attach)}",
+                                 message_thread_id=thread_id, chat_id=chat_id,
+                                 reply_markup=poll_keyboard(attach))
+    if atype == "INLINE_KEYBOARD":
+        return await sender.send(f"{header_text}\n{inline_keyboard_text(attach)}",
+                                 message_thread_id=thread_id, chat_id=chat_id,
+                                 reply_markup=max_keyboard_markup(attach))
+
+    # MAX's newer client sends voice messages with `_type=UNSUPPORTED` plus an
+    # `audioId` + `token` (our ver=11 client doesn't speak its native AUDIO
+    # variant). Treat this shape as audio.
     if atype == "UNSUPPORTED" and attach.get("audioId", attach.get("audio_id")) is not None:
-        # Older wire representations of voice use UNSUPPORTED. Route them
-        # through the same decoder, download and fallback as native AUDIO.
         return await _send_attach({**attach, "_type":"AUDIO"}, client, sender,
                                   header_text, thread_id=thread_id, msg=msg, chat_id=chat_id)
 
@@ -140,8 +307,7 @@ def _attachment_failure(attach: dict) -> str:
             if fresh and fresh != token_url:
                 data = await client.download_file(fresh)
         if data:
-            # MAX FILE is an explicitly sent document, even if the name
-            # ends in .png/.mp4/.gif. Native PHOTO/VIDEO remain separate.
+            # An explicitly sent file must keep its original document form.
             sent = await sender.send_document(data, caption=header_text, filename=name,
                                               message_thread_id=thread_id, chat_id=chat_id)
             if sent:
