@@ -7,7 +7,8 @@ import socket
 from html import escape
 from typing import Any
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Update
+from telegram import (InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Update,
+                      Animation, Sticker, Poll, Location, Contact, Dice)
 from telegram.constants import MessageEntityType
 from telegram.error import BadRequest, NetworkError
 from telegram.ext import (
@@ -22,6 +23,8 @@ from telegram.ext import (
 from telegram.request import HTTPXRequest
 
 from app import outbox
+from app.message_compat import (render_poll, poll_keyboard, poll_answers, poll_flags,
+                                poll_selection, standalone_custom_emoji)
 from app.outbox import PermanentDeliveryFailure, RefusedByMax
 from app.pymax_client import PyMaxClient, _normalized_phone
 from app.resolver import SAVED_MESSAGES_TITLE
@@ -366,20 +369,27 @@ async def _surface_send_result(resp, *, bot, tg_chat_id, tg_message_id, notify,
     return True
 
 
-async def _on_topic_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def _on_topic_message(update: Update, context: ContextTypes.DEFAULT_TYPE, *, text_override: str | None = None) -> None:
     """Route a text message typed in a forum topic back to the matching Max chat."""
     target = _resolve_topic_target(update, context)
     if not target:
         return
     message, max_chat_id, max_client = target
-    if not message.text:
+    text = text_override if text_override is not None else message.text
+    if not text:
         return
 
     if not max_client:
         await message.reply_text("⚠️ Max клиент не подключён.")
         return
 
-    elements = _entities_to_max_elements(message.text, message.entities)
+    if text_override is None:
+        emoji_id=standalone_custom_emoji(text,message.entities)
+        if emoji_id:
+            return await _send_topic_media_messages([message],max_chat_id,max_client,
+                context.bot_data.get(MAX_UPLOAD_BYTES_KEY,DEFAULT_MAX_UPLOAD_BYTES),context.bot,
+                specs_override=[{"kind":"custom_emoji","custom_emoji_id":emoji_id}],caption_override=text)
+    elements = _entities_to_max_elements(text, message.entities) if text_override is None else []
     tg_chat_id = message.chat_id
     thread_id = message.message_thread_id
     reply_tg_message_id = _replied_tg_message_id(message)
@@ -390,7 +400,7 @@ async def _on_topic_message(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         "thread_id": thread_id,
         "tg_message_id": message.message_id,
         "reply_to_tg_message_id": reply_tg_message_id,
-        "text": message.text,
+        "text": text,
         "elements": elements,
     })
     # Claim the item before the background retry sweep can see it as
@@ -403,7 +413,7 @@ async def _on_topic_message(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         try:
             reply_to = await _max_reply_to(max_client, max_chat_id, tg_chat_id,
                                            reply_tg_message_id)
-            resp = await max_client.send_message(max_chat_id, message.text,
+            resp = await max_client.send_message(max_chat_id, text,
                                                   elements=elements,
                                                   **_reply_kwargs(reply_to))
         except Exception as exc:
@@ -536,6 +546,26 @@ def _media_spec_from_message(message) -> dict | None:
     needs to redo the download+upload later from an outbox row, without
     holding on to the (non-serializable, restart-doesn't-survive) Message
     object itself."""
+    poll = getattr(message, "poll", None)
+    if isinstance(poll, Poll):
+        return {"kind":"poll", "title":poll.question,
+                "answers":[o.text for o in poll.options],
+                "settings":(1 if poll.is_anonymous else 0) |
+                           (2 if poll.allows_multiple_answers else 0) |
+                           (4 if poll.allows_revoting else 0),
+                "quiz": poll.type == "quiz", "closed": poll.is_closed,
+                "members_only":poll.members_only}
+    animation = getattr(message, "animation", None)
+    if isinstance(animation, Animation):
+        return {"kind":"animation", "file_id":animation.file_id,
+                "filename":animation.file_name, "mimetype":animation.mime_type}
+    sticker = getattr(message, "sticker", None)
+    if isinstance(sticker, Sticker):
+        return {"kind":"sticker", "file_id":sticker.file_id,
+                "filename":"sticker.tgs" if sticker.is_animated else
+                           "sticker.webm" if sticker.is_video else "sticker.webp",
+                "mimetype":"application/x-tgsticker" if sticker.is_animated else
+                           "video/webm" if sticker.is_video else "image/webp"}
     if message.photo:
         photo = message.photo[-1]
         return {"kind": "photo", "file_id": photo.file_id}
@@ -569,6 +599,29 @@ async def _upload_media_by_spec(bot, spec: dict, max_client, max_chat_id, max_up
     Counterpart to _media_spec_from_message — this is the half that runs
     both for a live message and for an outbox retry."""
     kind = spec.get("kind")
+    if kind == "custom_emoji":
+        cid=spec.get("custom_emoji_id")
+        if not isinstance(cid,str) or not cid.isdecimal() or len(cid)>32:
+            raise TgFileUnavailable("Недоступен исходный кастомный эмодзи; передаю обычный символ.")
+        try:
+            stickers=await bot.get_custom_emoji_stickers([cid])
+        except BadRequest:
+            raise TgFileUnavailable("Недоступен исходный кастомный эмодзи; передаю обычный символ.")
+        sticker=next((s for s in stickers if isinstance(s,Sticker) and s.custom_emoji_id==cid),None)
+        if sticker is None:
+            raise TgFileUnavailable("Недоступен исходный кастомный эмодзи; передаю обычный символ.")
+        return await _upload_media_by_spec(bot,{"kind":"sticker","file_id":sticker.file_id,
+            "filename":"emoji.tgs" if sticker.is_animated else "emoji.webm" if sticker.is_video else "emoji.webp",
+            "mimetype":"application/x-tgsticker" if sticker.is_animated else "video/webm" if sticker.is_video else "image/webp"},
+            max_client,max_chat_id,max_upload_bytes)
+    if kind == "poll":
+        from pymax.types.domain.attachments import Poll as MaxPoll, PollAnswer, PollFlags
+        answers = spec.get("answers")
+        title = spec.get("title")
+        if spec.get("quiz") or spec.get("closed") or spec.get("members_only") or not isinstance(title,str) or not title or not isinstance(answers,list) or not 2 <= len(answers) <= 12 or not all(isinstance(a,str) and a for a in answers):
+            raise TgFileUnavailable("Викторина, закрытый опрос или его параметры не поддерживаются MAX.")
+        return MaxPoll(title=title, answers=[PollAnswer(text=a) for a in answers],
+                       settings=PollFlags(spec.get("settings",0) & 7))
     file_id = spec.get("file_id")
     if not kind or not file_id:
         return None
@@ -578,6 +631,31 @@ async def _upload_media_by_spec(bot, spec: dict, max_client, max_chat_id, max_up
 
     if kind == "photo":
         return await max_client.upload_photo(data, chat_id=max_chat_id)
+    if kind == "animation":
+        if spec.get("mimetype") == "video/mp4":
+            return await max_client.upload_video(data, chat_id=max_chat_id,
+                                                 filename=spec.get("filename") or "animation.mp4",
+                                                 mimetype="video/mp4")
+        return await max_client.upload_file(data, chat_id=max_chat_id,
+                                            filename=spec.get("filename") or "animation.gif",
+                                            mimetype=spec.get("mimetype") or "image/gif")
+    if kind == "sticker":
+        if spec.get("mimetype") == "image/webp":
+            try:
+                from PIL import Image
+                with Image.open(io.BytesIO(data)) as im:
+                    if im.width * im.height > 4_000_000:
+                        raise ValueError("sticker too large")
+                    out = io.BytesIO()
+                    im.convert("RGBA").save(out, format="PNG")
+                    if out.tell() <= max_upload_bytes:
+                        return await max_client.upload_photo(out.getvalue(), chat_id=max_chat_id,
+                                                             filename="sticker.png", mimetype="image/png")
+            except (OSError, ValueError):
+                pass
+        return await max_client.upload_file(data, chat_id=max_chat_id,
+                                            filename=spec.get("filename") or "sticker",
+                                            mimetype=spec.get("mimetype") or "application/octet-stream")
     if kind == "voice":
         return await max_client.upload_audio(
             data, chat_id=max_chat_id,
@@ -645,7 +723,11 @@ async def _deliver_tg_media(bot, max_client, max_chat_id, max_upload_bytes,
             if warn_transient:
                 await notify("⚠️ Не удалось загрузить файл в MAX — повторю попытку позже.")
 
-    if not attaches:
+    if transient:
+        # Never acknowledge an incomplete album on a transient upload
+        # failure. Retain the full durable outbox row for a later retry.
+        return False
+    if not attaches and not (caption and unavailable and specs and all(s.get("kind")=="custom_emoji" for s in specs)):
         if unavailable and not transient:
             # Nothing left that a retry could fix.
             raise PermanentDeliveryFailure("; ".join(unavailable))
@@ -669,22 +751,24 @@ async def _deliver_tg_media(bot, max_client, max_chat_id, max_upload_bytes,
     )
 
 
-async def _send_topic_media_messages(messages, max_chat_id, max_client, max_upload_bytes, bot):
+async def _send_topic_media_messages(messages, max_chat_id, max_client, max_upload_bytes, bot, *,
+                                     specs_override=None, caption_override=None):
     """Upload a Telegram album and send all attachments in one MAX message."""
-    specs = []
-    for message in messages:
-        spec = _media_spec_from_message(message)
-        if spec is None:
-            await message.reply_text("⚠️ Не удалось загрузить файл в MAX.")
-            continue
-        specs.append(spec)
+    specs = list(specs_override or [])
+    if specs_override is None:
+        for message in messages:
+            spec = _media_spec_from_message(message)
+            if spec is None:
+                await message.reply_text("⚠️ Не удалось загрузить файл в MAX.")
+                continue
+            specs.append(spec)
 
     if not specs:
         return
 
     caption_message = next((message for message in messages if message.caption), messages[0])
-    caption = caption_message.caption or ""
-    elements = _entities_to_max_elements(caption, caption_message.caption_entities)
+    caption = caption_override if caption_override is not None else (caption_message.caption or "")
+    elements = [] if caption_override is not None else _entities_to_max_elements(caption, caption_message.caption_entities)
     tg_chat_id = caption_message.chat_id
     thread_id = caption_message.message_thread_id
     # An album answers whatever any of its parts answers.
@@ -815,6 +899,126 @@ async def redeliver_tg_to_max_media(max_client, bot, payload: dict, max_upload_b
     )
 
 
+async def _on_structured_attachment(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None:
+        return
+    location, contact, dice = (getattr(message, key, None) for key in ("location","contact","dice"))
+    if isinstance(location, Location):
+        text = f"📍 {location.latitude}, {location.longitude}"
+    elif isinstance(contact, Contact):
+        text = f"👤 {contact.first_name} {contact.last_name or ''}".strip() + f" — {contact.phone_number}"
+    elif isinstance(dice, Dice):
+        text = f"{dice.emoji} {dice.value}"
+    else:
+        return await _on_unsupported_attachment(update, context)
+    await _on_topic_message(update, context, text_override=text)
+
+
+async def _poll_action(update, context, *, refresh=False, answer_id=None):
+    query = update.callback_query
+    message = query.message if query else update.message
+    user = update.effective_user
+    allowed = context.bot_data.get(ALLOWED_USER_KEY)
+    if not message or not getattr(message,"is_topic_message",False) or not user or not allowed or user.id not in allowed or user.is_bot:
+        if query:
+            await query.answer("Нет доступа.", show_alert=True)
+        return
+    tg_chat_id = message.chat_id
+    thread_id = message.message_thread_id
+    store = context.bot_data.get(TOPIC_STORE_KEY)
+    client = context.bot_data.get(MAX_CLIENT_KEY)
+    max_chat = store.chat_for_topic(tg_chat_id, thread_id) if store and thread_id else None
+    reply_id = message.message_id if query else _replied_tg_message_id(message)
+    if query:
+        await query.answer()
+    async def respond(text):
+        await context.bot.send_message(chat_id=tg_chat_id, message_thread_id=thread_id,
+                                       text=text, parse_mode="HTML")
+    if max_chat is None or not client or not reply_id:
+        await respond("Ответь на сообщение с опросом MAX.")
+        return
+    try:
+        pair = await client.max_message_pair(tg_chat_id, reply_id)
+        if not pair or str(pair[0]) != str(max_chat):
+            await respond("Не найдена привязка опроса MAX.")
+            return
+        poll = await client.fetch_poll(pair[0], pair[1])
+        if poll is None:
+            await respond("Опрос MAX недоступен.")
+            return
+        if not refresh:
+            if answer_id is not None:
+                if poll_flags(poll) & (2|8):
+                    raise ValueError("Используй /vote для выбора вариантов открытого опроса.")
+                valid = [a.get("answerId",a.get("answer_id")) for a in poll_answers(poll)]
+                if answer_id not in valid:
+                    raise ValueError("Вариант больше не доступен.")
+                ids = [answer_id]
+            else:
+                ids = poll_selection(poll, [int(n) for n in context.args or []])
+            poll = await client.vote_on_poll(pair[0], pair[1], poll, ids)
+            if poll is None:
+                await respond("MAX не подтвердил голос. Проверь результаты перед повтором.")
+                return
+        try:
+            await context.bot.edit_message_text(chat_id=tg_chat_id, message_id=reply_id,
+                                                 text=render_poll(poll), parse_mode="HTML",
+                                                 reply_markup=poll_keyboard(poll))
+        except BadRequest:
+            await respond(render_poll(poll, instruction=False))
+    except ValueError as exc:
+        await respond(escape(str(exc)))
+    except Exception:
+        log.warning("MAX poll operation did not complete", exc_info=True)
+        await respond("Не удалось выполнить действие с опросом MAX. Проверь результаты перед повтором.")
+
+
+async def _cmd_vote(update, context):
+    await _poll_action(update, context)
+
+
+async def _cmd_poll(update, context):
+    await _poll_action(update, context, refresh=True)
+
+
+async def _on_poll_callback(update, context):
+    data = update.callback_query.data or ""
+    if data == "mp:r":
+        await _poll_action(update, context, refresh=True)
+    elif re.fullmatch(r"mp:v:[0-9]{1,19}", data):
+        await _poll_action(update, context, answer_id=int(data[5:]))
+    else:
+        await update.callback_query.answer("Некорректная кнопка.", show_alert=True)
+
+
+async def _on_max_keyboard_callback(update, context):
+    query=update.callback_query
+    message=query.message
+    user=update.effective_user
+    allowed=context.bot_data.get(ALLOWED_USER_KEY)
+    data=query.data or ""
+    if not message or not getattr(message,"is_topic_message",False) or not user or        user.is_bot or not allowed or user.id not in allowed or not re.fullmatch(r"mk:[0-9a-f]{32}",data):
+        await query.answer("Нет доступа или кнопка недоступна.",show_alert=True)
+        return
+    store=context.bot_data.get(TOPIC_STORE_KEY)
+    client=context.bot_data.get(MAX_CLIENT_KEY)
+    max_chat=store.chat_for_topic(message.chat_id,message.message_thread_id) if store else None
+    if max_chat is None or client is None:
+        await query.answer("Нет привязки MAX.",show_alert=True)
+        return
+    await query.answer()
+    success=False
+    try:
+        pair=await client.max_message_pair(message.chat_id,message.message_id)
+        if pair and str(pair[0])==str(max_chat):
+            success=await client.invoke_max_keyboard_button(pair[0],pair[1],data[3:])
+    except Exception:
+        log.warning("MAX keyboard action did not complete",exc_info=True)
+    await context.bot.send_message(chat_id=message.chat_id,message_thread_id=message.message_thread_id,
+        text="MAX подтвердил нажатие кнопки." if success else "MAX не подтвердил действие. Проверь результат перед повтором.")
+
+
 async def _on_unsupported_attachment(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Say so when an attachment type isn't routed to MAX.
 
@@ -851,6 +1055,13 @@ async def _on_topic_media(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await message.reply_text("⚠️ Max клиент не подключён.")
         return
 
+    poll = getattr(message,"poll",None)
+    if isinstance(poll,Poll) and (poll.type == "quiz" or poll.is_closed or poll.members_only or
+                                 not 2 <= len(poll.options) <= 12):
+        lines=["📊 "+poll.question, "Опрос Telegram (текстовая копия, не голосование MAX)."]
+        lines.extend(f"{i}. {o.text} — {o.voter_count} голос." for i,o in enumerate(poll.options,1))
+        lines.append(f"Всего голосов: {poll.total_voter_count}")
+        return await _on_topic_message(update,context,text_override="\n".join(lines))
     max_upload_bytes = context.bot_data.get(MAX_UPLOAD_BYTES_KEY, DEFAULT_MAX_UPLOAD_BYTES)
     media_group_id = message.media_group_id
     if media_group_id:
@@ -1453,12 +1664,13 @@ HELP_TEXT = (
     "(спросит подтверждение). В самом MAX ничего не меняется. Можно и не "
     "заходя в топик: <code>/del 144</code> — по номеру топика или по id "
     "чата MAX.\n"
+    "• <code>/vote 1 3</code> и <code>/poll</code> — ответом на опрос MAX: голосование и обновление результатов.\n"
     "• <code>/help</code> — эта справка.\n\n"
     "Просто пиши в любом привязанном топике — сообщение уйдёт в "
     "соответствующий чат MAX. Поддерживается жирный/курсив/зачёркнутый/"
     "подчёркнутый текст, моноширинный код, цитаты и ссылки. Фото, "
     "документы, видео и голосовые сообщения тоже передаются напрямую.\n\n"
-    "Удаление сообщений/чатов в MAX и автоматические правки из Telegram отключены.\n\n"
+    "Удаление сообщений/чатов в MAX и автоматические правки из Telegram по умолчанию отключены.\n\n"
     "Как только твой ответ из топика доставлен в MAX, чат там "
     "отмечается прочитанным (статус «прочитано» для собеседника). "
     "Учти: Telegram не сообщает боту, когда ты именно <i>прочитал</i> "
@@ -2383,7 +2595,9 @@ def build_tg_app(token: str, max_client: PyMaxClient, supergroup_id: str,
                  topic_store: TopicStore, allowed_user_id: int | None = None,
                  proxy_url: str | None = None,
                  max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
-                 allowed_user_ids: set[int] | frozenset[int] | None = None) -> Application:
+                 allowed_user_ids: set[int] | frozenset[int] | None = None,
+                 allow_message_delete: bool = False, allow_chat_delete: bool = False,
+                 allow_message_edit: bool = False) -> Application:
     """Build the Telegram Application that routes topic replies back to Max.
 
     ``supergroup_id`` is kept only as the *default* group (bot-status
@@ -2448,8 +2662,20 @@ def build_tg_app(token: str, max_client: PyMaxClient, supergroup_id: str,
     app.add_handler(CommandHandler("contact", _cmd_contact, filters=chat_filter))
     app.add_handler(CommandHandler("del", _cmd_del, filters=chat_filter))
     app.add_handler(CommandHandler("help", _cmd_help, filters=chat_filter))
+    app.add_handler(CommandHandler("vote", _cmd_vote, filters=chat_filter))
+    app.add_handler(CommandHandler("poll", _cmd_poll, filters=chat_filter))
+    app.add_handler(CallbackQueryHandler(_on_poll_callback, pattern=r"^mp:"))
+    app.add_handler(CallbackQueryHandler(_on_max_keyboard_callback,pattern=r"^mk:"))
     app.add_handler(CallbackQueryHandler(_on_del_callback, pattern=r"^del:"))
     app.add_handler(MessageReactionHandler(_on_message_reaction))
+    if allow_message_delete and allowed_user_ids:
+        app.add_handler(CommandHandler('rm', _cmd_rm, filters=chat_filter))
+    if allow_chat_delete and allowed_user_ids:
+        app.add_handler(CommandHandler('del_max', _cmd_del_max, filters=chat_filter))
+        app.add_handler(CallbackQueryHandler(_on_del_max_callback, pattern=r'^delmax:'))
+    if allow_message_edit and allowed_user_ids:
+        app.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE & filters.ChatType.SUPERGROUP,
+                                       _on_topic_edit))
     # Only new Telegram messages are forwarded. Destructive MAX commands
     # and automatic TG->MAX edits are intentionally not registered.
     app.add_handler(
@@ -2458,10 +2684,13 @@ def build_tg_app(token: str, max_client: PyMaxClient, supergroup_id: str,
     media_filter = (
         filters.PHOTO | filters.VOICE | filters.AUDIO
         | filters.Document.ALL | filters.VIDEO | filters.VIDEO_NOTE
+        | filters.ANIMATION | filters.Sticker.ALL | filters.POLL
     )
     app.add_handler(
         MessageHandler(media_filter & chat_filter, _on_topic_media)
     )
+    app.add_handler(MessageHandler((filters.LOCATION | filters.CONTACT | filters.Dice.ALL) & chat_filter,
+                                   _on_structured_attachment))
     # Registered after the media handler, so anything it already covers
     # never gets here — this only catches attachment types the bridge
     # has no route for, which would otherwise vanish silently.

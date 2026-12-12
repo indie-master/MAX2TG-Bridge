@@ -25,3 +25,24 @@ checks migration offline, and starts a single new container. It retains
 the original directory and image. If the candidate may have modified
 credentials or the old-format queue, a failed cutover stops safely
 instead of blindly replaying old state. Never run both installations.
+
+## Compatibility candidate (indie.2-dev)
+
+- Incoming poll snapshots, actual MAX voting via reply /vote and single-choice buttons,
+  explicit refresh via /poll. One shared MAX account means one shared vote.
+- Standard Telegram polls can create MAX polls; closed, quiz or members-only polls are rendered as text.
+- MAX formatting uses validated UTF-16 offsets; ordinary text/emoji preserved.
+- Incoming GIFs, video notes, contacts and coordinates use Telegram native APIs where available.
+- Telegram stickers and animations use image/video/file fallbacks (not native MAX stickers).
+- Telegram location/contact/dice messages use readable text via the existing durable outbox.
+- MAX keyboard URLs are represented as links; other actions are explicitly identified as MAX-only.
+- MAX_ALLOW_MESSAGE_DELETE, MAX_ALLOW_CHAT_DELETE, MAX_ALLOW_MESSAGE_EDIT default false,
+  explicit opt-in with a configured ACL. Authentication safety is unchanged.
+- Live service and account-specific behavior are not certified by unit tests. Do not deploy
+  this development branch until CI and the relevant live integration checks pass.
+
+Additional checks: Telegram entities are serialized as UTF-16 MAX elements at the pinned 2.5.0 boundary. Literal Markdown characters are not silently stripped. Transient partial-album upload failure retains the original outbox item. Missed calls are informational only; no voice/video calling bridge.
+
+Additional format coverage: native TGS/WebM/GIF delivery where Telegram accepts the asset, document fallback otherwise. Isolated Telegram custom emoji resolves its sticker through the Bot API; inline custom emoji in mixed text retain their standard Unicode representation. MAX URL and ordinary CALLBACK buttons are interactive; callback payloads are fetched from the original message and checked against the topic/ACL, not accepted from Telegram. Buttons that share a phone/location, launch apps or perform other unsupported actions remain read-only descriptions. Downloads revalidate every redirect against the existing CDN allowlist. No live calling, cross-account voting, or arbitrary custom emoji ID translation is implemented.
+
+Replies with their own media no longer discard it after rendering the quote. An unaccepted Telegram attachment retains the durable outbox row; a rejected album falls back to individual delivery. Network ambiguity can still produce duplicates on retry; exactly-once delivery is not guaranteed by either messenger.

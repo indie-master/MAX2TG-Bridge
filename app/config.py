@@ -39,6 +39,9 @@ class Settings:
     # Someone not in the MAX contacts writing in a one-to-one chat is
     # added to them (see max_listener).
     auto_add_contacts: bool = False
+    allow_message_delete: bool = False
+    allow_chat_delete: bool = False
+    allow_message_edit: bool = False
 
 
 def _parse_chat_routes(raw: str | None) -> dict[str, int]:
@@ -168,4 +171,7 @@ def load_settings() -> Settings:
         catchup_limit=min(_int_env("MAX_CATCHUP_LIMIT", 50), 200),
         auto_add_contacts=os.environ.get("MAX_AUTO_ADD_CONTACTS", "").lower()
         in ("1", "true", "yes", "on"),
+        allow_message_delete=os.environ.get("MAX_ALLOW_MESSAGE_DELETE", "").lower() in ("1", "true", "yes", "on"),
+        allow_chat_delete=os.environ.get("MAX_ALLOW_CHAT_DELETE", "").lower() in ("1", "true", "yes", "on"),
+        allow_message_edit=os.environ.get("MAX_ALLOW_MESSAGE_EDIT", "").lower() in ("1", "true", "yes", "on"),
     )

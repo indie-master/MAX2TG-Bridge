@@ -10,6 +10,9 @@ from typing import Any
 
 from app import outbox
 from app.config import Settings
+from app.message_compat import (render_max_text, render_poll, poll_keyboard, coordinates,
+                                contact_details, inline_keyboard_text, max_keyboard_markup,
+                                sticker_asset)
 from app.outbox import Outbox
 from app.pymax_client import MaxMessage, MaxReactionEvent, MaxReadEvent, PyMaxClient
 from app.resolver import SAVED_MESSAGES_TITLE, ContactResolver
@@ -135,8 +138,12 @@ async def _try_send_media_group(
                 data = await client.download_file(url) if url else None
                 if not data:
                     return None
+                if data[:6] in (b"GIF87a", b"GIF89a"):
+                    return None  # animation must not become a still album image
                 items.append(("photo", data, f"photo-{index + 1}.jpg"))
             else:
+                if attach.get("videoType", attach.get("video_type")) == 1:
+                    return None  # round videos have a separate Telegram API
                 video_id = attach.get("videoId")
                 if video_id is None:
                     return None
@@ -188,6 +195,17 @@ async def _resolve_file_download_url(
     return await client.resolve_file_url(msg.chat_id, msg.message_id, file_id)
 
 
+async def _native_header(sender, sent, header, thread_id, chat_id):
+    """Native stickers, contacts, locations and notes cannot carry captions."""
+    if sent is not None and header:
+        try:
+            await sender.send(header, message_thread_id=thread_id, chat_id=chat_id,
+                              reply_to_message_id=sent.message_id)
+        except Exception:
+            log.warning("Native message delivered but its context could not be sent")
+    return sent
+
+
 async def _send_attach(
     attach: dict,
     client: PyMaxClient,
@@ -202,8 +220,16 @@ async def _send_attach(
     atype = attach.get("_type", "")
     log.info("Processing attach _type=%s keys=%s", atype, list(attach.keys()))
 
-    if atype == "CONTROL" or atype == "WIDGET" or atype == "INLINE_KEYBOARD":
+    if atype == "CONTROL":
         return None
+    if atype == "POLL":
+        return await sender.send(f"{header_text}\n{render_poll(attach)}",
+                                 message_thread_id=thread_id, chat_id=chat_id,
+                                 reply_markup=poll_keyboard(attach))
+    if atype == "INLINE_KEYBOARD":
+        return await sender.send(f"{header_text}\n{inline_keyboard_text(attach)}",
+                                 message_thread_id=thread_id, chat_id=chat_id,
+                                 reply_markup=max_keyboard_markup(attach))
 
     # MAX's newer client sends voice messages with `_type=UNSUPPORTED` plus an
     # `audioId` + `token` (our ver=11 client doesn't speak its native AUDIO
@@ -242,7 +268,11 @@ async def _send_attach(
             )
         data = await client.download_file(url)
         if data:
-            sent = await sender.send_photo(data, caption=header_text, message_thread_id=thread_id, chat_id=chat_id)
+            if data[:6] in (b"GIF87a", b"GIF89a"):
+                sent = await sender.send_animation(data, caption=header_text, filename="animation.gif",
+                                                   message_thread_id=thread_id, chat_id=chat_id)
+            else:
+                sent = await sender.send_photo(data, caption=header_text, message_thread_id=thread_id, chat_id=chat_id)
             if sent:
                 return sent
         return await sender.send(f"{header_text}\n<i>[фото — не удалось загрузить]</i>", message_thread_id=thread_id, chat_id=chat_id)
@@ -264,8 +294,14 @@ async def _send_attach(
         if video_url:
             data = await client.download_file(video_url)
             if data:
-                sent = await sender.send_video(data, caption=header_text, filename=f"{video_id}.mp4",
-                                                message_thread_id=thread_id, chat_id=chat_id)
+                sent = None
+                if attach.get("videoType", attach.get("video_type")) == 1:
+                    sent = await sender.send_video_note(data, message_thread_id=thread_id, chat_id=chat_id)
+                    if sent:
+                        return await _native_header(sender, sent, header_text, thread_id, chat_id)
+                if sent is None:
+                    sent = await sender.send_video(data, caption=header_text, filename=f"{video_id}.mp4",
+                                                   message_thread_id=thread_id, chat_id=chat_id)
                 if sent:
                     return sent
 
@@ -288,7 +324,10 @@ async def _send_attach(
             data = await client.download_file(token_url)
             if data:
                 kind = _guess_media_kind(name)
-                if kind == "photo":
+                if data[:6] in (b"GIF87a", b"GIF89a"):
+                    sent = await sender.send_animation(data, caption=header_text, filename=name,
+                                                       message_thread_id=thread_id, chat_id=chat_id)
+                elif kind == "photo":
                     sent = await sender.send_photo(data, caption=header_text, filename=name, message_thread_id=thread_id, chat_id=chat_id)
                 elif kind == "video":
                     sent = await sender.send_video(data, caption=header_text, filename=name, message_thread_id=thread_id, chat_id=chat_id)
@@ -306,6 +345,10 @@ async def _send_attach(
 
     if atype == "AUDIO":
         url = attach.get("url")
+        audio_id = attach.get("audioId", attach.get("audio_id"))
+        if not url and audio_id is not None and msg is not None and msg.message_id:
+            url = await client.download_audio_url(audio_id, msg.chat_id, msg.message_id,
+                                                  token=attach.get("token"))
         if url:
             data = await client.download_file(url)
             if data:
@@ -315,14 +358,31 @@ async def _send_attach(
         return await sender.send(f"{header_text}\n{_attachment_failure(attach)}", message_thread_id=thread_id, chat_id=chat_id)
 
     if atype == "STICKER":
-        url = attach.get("url")
-        if url:
+        # Prefer the original animation asset over a static thumbnail.
+        urls = list(dict.fromkeys(u for u in (attach.get("lottieUrl"), attach.get("lottie_url"),
+                                              attach.get("url")) if isinstance(u,str) and u))
+        for url in urls:
             data = await client.download_file(url)
-            if data:
-                sent = await sender.send_sticker(data, message_thread_id=thread_id, chat_id=chat_id)
+            if not data:
+                continue
+            asset, filename, kind = sticker_asset(data)
+            sent = None
+            if kind == "animation":
+                sent = await sender.send_animation(asset, caption=header_text, filename=filename,
+                                                   message_thread_id=thread_id, chat_id=chat_id)
+            elif kind == "sticker":
+                extra = {} if filename == "sticker.webp" else {"filename":filename}
+                sent = await sender.send_sticker(asset, message_thread_id=thread_id, chat_id=chat_id, **extra)
                 if sent:
-                    return sent
-        return await sender.send(f"{header_text}\n{_attachment_failure(attach)}", message_thread_id=thread_id, chat_id=chat_id)
+                    return await _native_header(sender, sent, header_text, thread_id, chat_id)
+            if sent:
+                return sent
+            sent = await sender.send_document(asset, caption=header_text, filename=filename,
+                                              message_thread_id=thread_id, chat_id=chat_id)
+            if sent:
+                return sent
+        return await sender.send(f"{header_text}\n{_attachment_failure(attach)}",
+                                 message_thread_id=thread_id, chat_id=chat_id)
 
     if atype == "SHARE":
         share_url = attach.get("url", "")
@@ -338,20 +398,35 @@ async def _send_attach(
         return await sender.send("\n".join(parts), message_thread_id=thread_id, chat_id=chat_id)
 
     if atype == "LOCATION":
-        lat = attach.get("lat") or attach.get("latitude")
-        lon = attach.get("lon") or attach.get("lng") or attach.get("longitude")
-        if lat and lon:
-            return await sender.send(f"{header_text}\n📍 {lat}, {lon}", message_thread_id=thread_id, chat_id=chat_id)
-        else:
-            await sender.send(f"{header_text}\n<i>[геолокация]</i>", message_thread_id=thread_id, chat_id=chat_id)
+        pair = coordinates(attach)
+        if pair is not None:
+            sent = await sender.send_location(*pair, message_thread_id=thread_id, chat_id=chat_id)
+            if sent:
+                return await _native_header(sender, sent, header_text, thread_id, chat_id)
+            return await sender.send(f"{header_text}\n📍 {pair[0]}, {pair[1]}",
+                                     message_thread_id=thread_id, chat_id=chat_id)
+        return await sender.send(f"{header_text}\n<i>[геолокация: координаты недоступны]</i>",
+                                 message_thread_id=thread_id, chat_id=chat_id)
 
     if atype == "CONTACT":
-        name = attach.get("name", "")
-        phone = attach.get("phone", "")
+        name, phone = contact_details(attach)
+        if phone:
+            sent = await sender.send_contact(phone, name, message_thread_id=thread_id, chat_id=chat_id)
+            if sent:
+                return await _native_header(sender, sent, header_text, thread_id, chat_id)
         text = f"{header_text}\n👤 {escape(name)}"
         if phone:
             text += f" — {escape(phone)}"
+        contact_id = attach.get("contactId", attach.get("contact_id"))
+        if type(contact_id) is int:
+            text += f" (MAX ID: {contact_id})"
         return await sender.send(text, message_thread_id=thread_id, chat_id=chat_id)
+
+    if atype == "CALL":
+        kind = {"AUDIO":"Аудиозвонок", "VIDEO":"Видеозвонок"}.get(attach.get("callType"), "Звонок")
+        outcome = {"MISSED":"пропущен","REJECTED":"отклонён","CANCELED":"отменён","HUNGUP":"завершён"}.get(attach.get("hangupType"))
+        return await sender.send(f"{header_text}\n📞 {kind}" + (f" — {outcome}" if outcome else ""),
+                                 message_thread_id=thread_id, chat_id=chat_id)
 
     log.info("Unknown attach type %s, sending as info", atype)
     return await sender.send(f"{header_text}\n<i>[вложение: {escape(atype or 'unknown')}]</i>", message_thread_id=thread_id, chat_id=chat_id)
@@ -392,7 +467,7 @@ async def _handle_linked_message(
 
     fwd_meaningful = [
         a for a in fwd_attaches
-        if isinstance(a, dict) and a.get("_type") not in ("CONTROL", "WIDGET", "INLINE_KEYBOARD", None)
+        if isinstance(a, dict) and a.get("_type") not in ("CONTROL", None)
     ]
     # A quoted message's video or file belongs to that message, and MAX
     # looks it up by that message's id — asked with the reply's own id it
@@ -429,7 +504,15 @@ async def _handle_linked_message(
             else:
                 cap = full_header
             try:
-                result = await _send_attach(attach, client, sender, cap, thread_id=thread_id, msg=msg, chat_id=chat_id)
+                if attach.get("_type") == "POLL":
+                    result = await sender.send(f"{cap}\n{render_poll(attach, instruction=False)}",
+                                               message_thread_id=thread_id, chat_id=chat_id)
+                elif attach.get("_type") == "INLINE_KEYBOARD":
+                    result = await sender.send(f"{cap}\n{inline_keyboard_text(attach,interactive=False)}",
+                                               message_thread_id=thread_id, chat_id=chat_id,
+                                               reply_markup=max_keyboard_markup(attach,interactive=False))
+                else:
+                    result = await _send_attach(attach, client, sender, cap, thread_id=thread_id, msg=msg, chat_id=chat_id)
                 if result is not None:
                     last_message = result
             except Exception:
@@ -938,7 +1021,16 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
         raw_sender = await resolver.resolve_user(msg.sender_id)
         header = _header(escape(raw_sender), escape(resolver.chat_name(msg.chat_id)),
                          resolver.is_dm(msg.chat_id), msg.is_self)
-        body = f"\n{escape(msg.text)}" if msg.text else ""
+        body = f"\n{render_max_text(msg.text, msg.raw)}" if msg.text else ""
+        polls = [a for a in msg.attaches or [] if isinstance(a,dict) and a.get("_type")=="POLL"]
+        if len(polls)==1:
+            try:
+                await sender.bot.edit_message_text(chat_id=tg_chat_id,message_id=tg_id,
+                    text=f"{header}{body}\n{render_poll(polls[0])}",parse_mode="HTML",
+                    reply_markup=poll_keyboard(polls[0]))
+            except Exception:
+                log.warning("MAX poll update could not be applied to Telegram")
+            return
         log.info("MAX edit of message %s in chat %s → Telegram message %s",
                  msg.message_id, msg.chat_id, tg_id)
         if await sender.edit_text_or_caption(
@@ -1186,8 +1278,9 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
 
         link = msg.link
         link_type = link.get("type") if isinstance(link, dict) else None
+        meaningful_attaches = _meaningful_attaches(msg.attaches)
 
-        if link_type == "REPLY" and msg.text and not _meaningful_attaches(msg.attaches):
+        if link_type == "REPLY" and msg.text and not meaningful_attaches:
             # A reply to a message the bridge forwarded (or sent) goes out
             # as a Telegram reply to it — Telegram quotes the original
             # itself, so it isn't repeated as a separate message.
@@ -1196,13 +1289,14 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
                 msg.chat_id, original.get("id"), target_chat_id)
             if reply_to_tg is not None:
                 last_message = await sender.send(
-                    f"{header_text}\n{escape(msg.text)}", message_thread_id=thread_id,
+                    f"{header_text}\n{render_max_text(msg.text, msg.raw)}", message_thread_id=thread_id,
                     chat_id=target_chat_id, reply_to_message_id=reply_to_tg)
                 log.info("Forwarded reply → TG as a reply to message %s", reply_to_tg)
-                if last_message is not None:
-                    await client.remember_tg_anchor(msg.chat_id, target_chat_id,
-                                                    last_message.message_id,
-                                                    max_message_id=msg.message_id)
+                if last_message is None:
+                    raise RuntimeError("Telegram did not accept MAX reply")
+                await client.remember_tg_anchor(msg.chat_id, target_chat_id,
+                                                last_message.message_id,
+                                                max_message_id=msg.message_id)
                 return
 
         if link_type in ("FORWARD", "REPLY"):
@@ -1210,20 +1304,25 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
                 link, link_type, header_text, client, sender, resolver,
                 thread_id=thread_id, msg=msg, chat_id=target_chat_id,
             )
-            if msg.text:
-                last_message = await sender.send(f"{header_text}\n{escape(msg.text)}", message_thread_id=thread_id, chat_id=target_chat_id)
-            log.info("Forwarded link type=%s → TG", link_type)
-            if last_message is not None:
+            if last_message is None:
+                raise RuntimeError("Telegram did not accept quoted/forwarded MAX message")
+            # REPLY may carry both a quoted message and its own media.
+            # Do not mistake the quote for the entire message.
+            if link_type != "REPLY" or not meaningful_attaches:
+                if msg.text:
+                    last_message = await sender.send(f"{header_text}\n{render_max_text(msg.text, msg.raw)}",
+                                                     message_thread_id=thread_id, chat_id=target_chat_id)
+                    if last_message is None:
+                        raise RuntimeError("Telegram did not accept linked MAX text")
+                log.info("Forwarded link type=%s → TG", link_type)
                 await client.remember_tg_anchor(msg.chat_id, target_chat_id, last_message.message_id,
                                                 max_message_id=msg.message_id)
-            return
-
-        meaningful_attaches = _meaningful_attaches(msg.attaches)
+                return
 
         if meaningful_attaches:
             group_caption = header_text
             if msg.text:
-                group_caption = f"{header_text}\n{escape(msg.text)}"
+                group_caption = f"{header_text}\n{render_max_text(msg.text, msg.raw)}"
             try:
                 grouped = await _try_send_media_group(
                     meaningful_attaches,
@@ -1243,42 +1342,45 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
                                                 max_message_id=msg.message_id)
                 return
             if grouped is False:
-                fail_msg = await sender.send(
-                    f"{group_caption}\n<i>[группа вложений — не удалось загрузить]</i>",
-                    message_thread_id=thread_id, chat_id=target_chat_id,
-                )
-                if fail_msg is not None:
-                    await client.remember_tg_anchor(msg.chat_id, target_chat_id, fail_msg.message_id,
-                                                    max_message_id=msg.message_id)
-                return
+                # A failed album must not be acknowledged as a text
+                # placeholder; try the individual supported formats.
+                log.warning("Telegram album rejected; trying individual attachments")
 
             text_sent = False
             for i, attach in enumerate(meaningful_attaches):
                 if i == 0 and msg.text:
-                    cap = f"{header_text}\n{escape(msg.text)}"
+                    cap = f"{header_text}\n{render_max_text(msg.text, msg.raw)}"
                     text_sent = True
                 else:
                     cap = header_text
                 try:
                     result = await _send_attach(attach, client, sender, cap, thread_id=thread_id, msg=msg, chat_id=target_chat_id)
-                    if result is not None:
-                        last_message = result
+                except TopicGone:
+                    raise
                 except Exception:
-                    log.exception(
-                        "Failed to forward attach _type=%s",
-                        attach.get("_type"),
-                    )
-                    await sender.send(
-                        f"{cap}\n{_attachment_failure(attach)}",
-                        message_thread_id=thread_id, chat_id=target_chat_id,
-                    )
+                    if attach.get("_type") in ("POLL","INLINE_KEYBOARD"):
+                        raise
+                    log.exception("Failed to forward attach _type=%s", attach.get("_type"))
+                    result = await sender.send(f"{cap}\n{_attachment_failure(attach)}",
+                                               message_thread_id=thread_id, chat_id=target_chat_id)
+                if result is None:
+                    # Do not remove the persisted outbox item when even the
+                    # attempted representation did not reach Telegram.
+                    raise RuntimeError("Telegram did not accept MAX attachment")
+                last_message = result
+                if attach.get("_type") in ("POLL", "INLINE_KEYBOARD"):
+                    await client.remember_tg_anchor(msg.chat_id, target_chat_id,
+                                                    result.message_id,
+                                                    max_message_id=msg.message_id)
                 log.info("Processed attach _type=%s", attach.get("_type"))
 
             if msg.text and not text_sent:
-                last_message = await sender.send(f"{header_text}\n{escape(msg.text)}", message_thread_id=thread_id, chat_id=target_chat_id)
+                last_message = await sender.send(f"{header_text}\n{render_max_text(msg.text, msg.raw)}", message_thread_id=thread_id, chat_id=target_chat_id)
+                if last_message is None:
+                    raise RuntimeError("Telegram did not accept MAX attachment caption")
         else:
             if msg.text:
-                body = escape(msg.text)
+                body = render_max_text(msg.text, msg.raw)
             else:
                 control = await _control_event_line(msg, resolver)
                 body = (f"<i>{control}</i>" if control

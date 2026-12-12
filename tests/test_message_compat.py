@@ -1,0 +1,351 @@
+from unittest.mock import AsyncMock, MagicMock
+from datetime import datetime, timezone
+import pytest
+from telegram import Poll, PollOption, Chat, Message
+from app.message_compat import (render_max_text, render_poll, poll_selection,
+                                poll_keyboard, coordinates, contact_details,
+                                inline_keyboard_text)
+from app.max_listener import _send_attach
+from app.tg_handler import (_media_spec_from_message, _upload_media_by_spec,
+                            build_tg_app, _cmd_rm, _cmd_del_max, _on_topic_edit)
+from app.pymax_client import PyMaxClient
+
+POLL={"_type":"POLL","title":"<Q>","pollId":9,"settings":0,
+      "answers":[{"answerId":12,"text":"A"},{"answerId":13,"text":"B"}],
+      "state":{"total":3,"result":[{"answerId":12,"voteCount":2}]}}
+
+
+def test_poll_render_and_keyboard():
+    text=render_poll(POLL)
+    assert "&lt;Q&gt;" in text and "1. A — 2" in text and "Всего голосов: 3" in text
+    assert poll_keyboard(POLL).inline_keyboard[0][0].callback_data=="mp:v:12"
+    assert len(poll_keyboard({**POLL,"settings":2}).inline_keyboard)==1
+    assert len(poll_keyboard({**POLL,"settings":8}).inline_keyboard)==1
+
+
+@pytest.mark.parametrize("numbers,flags",[([],0),([0],0),([3],0),([1,2],0),([1,1],2),([1],8)])
+def test_bad_votes(numbers,flags):
+    with pytest.raises(ValueError):
+        poll_selection({**POLL,"settings":flags},numbers)
+
+
+def test_multiple_vote_ids():
+    assert poll_selection({**POLL,"settings":2},[1,2])==[12,13]
+
+
+def test_unicode_formatting():
+    assert render_max_text("😀 & x",{"elements":[{"type":"STRONG","from":3,"length":1}]})=="😀 <b>&amp;</b> x"
+    assert render_max_text("😀x",{"elements":[{"type":"STRONG","from":1,"length":1}]})=="😀x"
+    assert render_max_text("x",{"elements":[{"type":"LINK","from":0,"length":1,"attributes":{"url":"javascript:alert(1)"}}]})=="x"
+
+
+def test_structured_metadata():
+    assert coordinates({"lat":0,"lon":0})==(0,0)
+    assert coordinates({"lat":91,"lon":0}) is None
+    assert coordinates({"lat":float("nan"),"lon":0}) is None
+    assert contact_details({"firstName":"A","lastName":"B","phone":"+123"})==("A B","+123")
+    assert "действие только в MAX" in inline_keyboard_text({"keyboard":{"buttons":[[{"text":"x","type":"CALLBACK"}]]}})
+
+
+@pytest.mark.asyncio
+async def test_poll_incoming_real_renderer():
+    sender=MagicMock()
+    sender.send=AsyncMock(return_value=MagicMock())
+    await _send_attach(POLL,MagicMock(),sender,"Header",thread_id=2,chat_id=-100)
+    kwargs=sender.send.await_args.kwargs
+    assert kwargs["message_thread_id"]==2
+    assert kwargs["reply_markup"].inline_keyboard[0][0].callback_data=="mp:v:12"
+
+
+@pytest.mark.asyncio
+async def test_native_location_and_contact():
+    sender=MagicMock()
+    sender.send_location=AsyncMock(return_value=MagicMock())
+    sender.send_contact=AsyncMock(return_value=MagicMock())
+    await _send_attach({"_type":"LOCATION","lat":0,"lon":0},MagicMock(),sender,"H",thread_id=2)
+    sender.send_location.assert_awaited_once()
+    await _send_attach({"_type":"CONTACT","name":"A","phone":"+123"},MagicMock(),sender,"H",thread_id=2)
+    sender.send_contact.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_tg_poll_to_real_pymax_model():
+    poll=Poll(id="p",question="Q",options=[PollOption("A",0,persistent_id="a"),PollOption("B",0,persistent_id="b")],
+              total_voter_count=0,is_closed=False,is_anonymous=True,type="regular",
+              allows_multiple_answers=True,allows_revoting=False,members_only=False)
+    message=Message(1,datetime.now(timezone.utc),Chat(-100,"supergroup"),poll=poll)
+    spec=_media_spec_from_message(message)
+    assert spec["settings"]==3
+    result=await _upload_media_by_spec(MagicMock(),spec,MagicMock(),42,1024)
+    assert result.title=="Q" and int(result.settings)==3 and result.answers[1].text=="B"
+
+
+@pytest.mark.asyncio
+async def test_vote_uses_actual_max_ids():
+    client=PyMaxClient.__new__(PyMaxClient)
+    client._client=MagicMock()
+    client._client.vote_poll=AsyncMock(return_value={"total":4})
+    result=await client.vote_on_poll(42,99,POLL,[12])
+    client._client.vote_poll.assert_awaited_once_with(42,99,9,[12])
+    assert result["state"]["total"]==4
+
+
+def test_destructive_opt_in_with_acl():
+    app=build_tg_app("123:abc",MagicMock(),"-100",MagicMock(),allowed_user_ids={11,22},
+                     allow_message_delete=True,allow_chat_delete=True,allow_message_edit=True)
+    handlers={h.callback for hs in app.handlers.values() for h in hs}
+    assert {_cmd_rm,_cmd_del_max,_on_topic_edit}<=handlers
+    app=build_tg_app("123:abc",MagicMock(),"-100",MagicMock(),allow_message_delete=True)
+    assert _cmd_rm not in {h.callback for hs in app.handlers.values() for h in hs}
+
+
+@pytest.mark.asyncio
+async def test_poll_callback_acl_and_chat_binding():
+    from types import SimpleNamespace as NS
+    from app.tg_handler import _on_poll_callback
+    msg=NS(chat_id=-100,message_id=77,message_thread_id=2,is_topic_message=True)
+    query=NS(message=msg,data="mp:v:12",answer=AsyncMock())
+    update=NS(callback_query=query,effective_user=NS(id=33,is_bot=False))
+    store=MagicMock()
+    store.chat_for_topic.return_value=42
+    client=MagicMock()
+    client.max_message_pair=AsyncMock(return_value=(99,5))
+    client.fetch_poll=AsyncMock(return_value=POLL)
+    client.vote_on_poll=AsyncMock(return_value=POLL)
+    ctx=NS(bot_data={"allowed_user_ids":{11,22},"topic_store":store,"max_client":client},
+           bot=NS(send_message=AsyncMock(),edit_message_text=AsyncMock()))
+    await _on_poll_callback(update,ctx)
+    query.answer.assert_awaited_once()
+    client.fetch_poll.assert_not_awaited()
+    update.effective_user.id=22
+    await _on_poll_callback(update,ctx)
+    client.fetch_poll.assert_not_awaited()
+    client.max_message_pair.return_value=(42,5)
+    await _on_poll_callback(update,ctx)
+    client.vote_on_poll.assert_awaited_once_with(42,5,POLL,[12])
+    ctx.bot.edit_message_text.assert_awaited_once()
+    query.data="mp:r"
+    await _on_poll_callback(update,ctx)
+    assert client.vote_on_poll.await_count==1
+    assert ctx.bot.edit_message_text.await_count==2
+
+
+@pytest.mark.asyncio
+async def test_gif_and_note_route_without_flattening():
+    from types import SimpleNamespace as NS
+    c=NS(download_file=AsyncMock(return_value=b"GIF89a!"),
+         download_video_url=AsyncMock(return_value="https://i.oneme.ru/video"))
+    s=NS(send_animation=AsyncMock(return_value=NS(message_id=7)),
+         send_video_note=AsyncMock(return_value=NS(message_id=8)),
+         send=AsyncMock(),send_photo=AsyncMock(),send_video=AsyncMock())
+    await _send_attach({"_type":"PHOTO","baseUrl":"https://i.oneme.ru/gif"},c,s,"H",thread_id=2)
+    s.send_animation.assert_awaited_once()
+    s.send_photo.assert_not_awaited()
+    c.download_file.return_value=b"mp4"
+    await _send_attach({"_type":"VIDEO","videoId":12,"videoType":1},c,s,"H",thread_id=2,
+                       msg=NS(chat_id=42,message_id="5"))
+    s.send_video_note.assert_awaited_once()
+    s.send_video.assert_not_awaited()
+    s.send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_sticker_preserves_bytes_and_animation_upload(monkeypatch):
+    from app import tg_handler
+    from PIL import Image
+    import io
+    buf=io.BytesIO()
+    Image.new("RGBA",(8,8),(255,0,0,255)).save(buf,format="WEBP")
+    download=AsyncMock(return_value=buf.getvalue())
+    monkeypatch.setattr(tg_handler,"_download_tg_file_by_id",download)
+    c=MagicMock(upload_photo=AsyncMock(),upload_file=AsyncMock(),upload_video=AsyncMock())
+    await _upload_media_by_spec(MagicMock(),{"kind":"sticker","file_id":"x","mimetype":"image/webp"},c,42,100000)
+    assert c.upload_photo.await_args.args[0].startswith(b"\x89PNG")
+    assert c.upload_photo.await_args.kwargs["filename"]=="sticker.png"
+    download.return_value=b"animated"
+    await _upload_media_by_spec(MagicMock(),{"kind":"sticker","file_id":"y","filename":"sticker.tgs",
+                                             "mimetype":"application/x-tgsticker"},c,42,100000)
+    c.upload_file.assert_awaited_once()
+    assert c.upload_file.await_args.args[0]==b"animated"
+    await _upload_media_by_spec(MagicMock(),{"kind":"animation","file_id":"z","mimetype":"video/mp4"},c,42,100000)
+    c.upload_video.assert_awaited_once()
+
+
+def test_flags_from_environment(monkeypatch):
+    from app.config import load_settings
+    monkeypatch.setenv("TG_BOT_TOKEN","123:abc")
+    monkeypatch.setenv("TG_CHAT_ID","-100")
+    monkeypatch.setenv("MAX_PYMAX_AUTH","qr")
+    for key in ("MAX_ALLOW_MESSAGE_DELETE","MAX_ALLOW_CHAT_DELETE","MAX_ALLOW_MESSAGE_EDIT"):
+        monkeypatch.delenv(key,raising=False)
+    s=load_settings()
+    assert not (s.allow_message_delete or s.allow_chat_delete or s.allow_message_edit)
+    monkeypatch.setenv("MAX_ALLOW_MESSAGE_EDIT","true")
+    s=load_settings()
+    assert s.allow_message_edit and not s.allow_message_delete and not s.allow_chat_delete
+
+
+def test_outgoing_entities_use_utf16_and_keep_literal_text():
+    from app.message_compat import literal_max_elements
+    assert literal_max_elements("😀abc",[{"type":"STRONG","from":1,"length":3}])==[
+        {"type":"STRONG","from":2,"length":3}]
+    assert literal_max_elements("x",[{"type":"LINK","from":0,"length":1,
+                                       "attributes":{"url":"javascript:alert(1)"}}])==[]
+
+
+@pytest.mark.asyncio
+async def test_literal_max_wire_payload_with_real_pymax_service():
+    from types import SimpleNamespace as NS
+    from pymax.api.messages.service import MessageService
+    from pymax.protocol import Opcode
+    from app.message_compat import send_literal_max_message
+    app=NS(invoke=AsyncMock(return_value=NS(payload={"id":123,"time":1,"type":"USER",
+                                                    "chatId":42,"text":"😀**literal**"})))
+    service=MessageService(app)
+    app.api=NS(messages=service)
+    msg=await send_literal_max_message(service,42,"😀**literal**",
+                [{"type":"STRONG","from":3,"length":7}],None,reply_to=8)
+    assert msg.id==123
+    opcode,wire=app.invoke.await_args.args
+    assert opcode==Opcode.MSG_SEND
+    assert wire["message"]["text"]=="😀**literal**"
+    assert wire["message"]["elements"]==[{"type":"STRONG","from":4,"length":7}]
+    assert wire["message"]["link"]["messageId"]==8
+
+
+@pytest.mark.asyncio
+async def test_audio_url_fallback_and_call_notification():
+    from types import SimpleNamespace as NS
+    c=NS(download_audio_url=AsyncMock(return_value="https://i.oneme.ru/audio"),
+         download_file=AsyncMock(return_value=b"ogg"))
+    s=NS(send_voice=AsyncMock(return_value=NS(message_id=7)),send=AsyncMock())
+    await _send_attach({"_type":"AUDIO","audioId":12},c,s,"H",thread_id=2,
+                       msg=NS(chat_id=42,message_id="5"))
+    c.download_audio_url.assert_awaited_once_with(12,42,"5",token=None)
+    s.send_voice.assert_awaited_once()
+    await _send_attach({"_type":"CALL","callType":"VIDEO","hangupType":"MISSED"},c,s,"H",thread_id=2)
+    assert "Видеозвонок — пропущен" in s.send.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_album_is_not_acknowledged_if_one_upload_failed(monkeypatch):
+    from app import tg_handler
+    upload=AsyncMock(side_effect=[object(),None])
+    monkeypatch.setattr(tg_handler,"_upload_media_by_spec",upload)
+    c=MagicMock(send_message=AsyncMock())
+    result=await tg_handler._deliver_tg_media(MagicMock(),c,42,1000,"",[],[{},{}],
+            notify=AsyncMock(),tg_chat_id=-100,tg_message_id=8)
+    assert result is False
+    c.send_message.assert_not_awaited()
+
+
+def test_lottie_tgs_and_native_video_sticker():
+    from app.message_compat import sticker_asset
+    import gzip,json
+    raw=json.dumps({"v":"5.5","w":512,"h":512,"fr":60,"ip":0,"op":60,"layers":[]}).encode()
+    data,name,kind=sticker_asset(raw)
+    assert (name,kind)==("sticker.tgs","sticker")
+    assert gzip.decompress(data)==raw
+    assert sticker_asset(b"\x1a\x45\xdf\xa3webm")[1:]==("sticker.webm","sticker")
+    assert sticker_asset(b"GIF89a")[1:]==("sticker.gif","animation")
+    assert sticker_asset(b'{"bad":1}')[1:]==("sticker.json","document")
+
+
+def test_keyboard_payloads_resolved_from_live_message_not_from_callback():
+    from app.message_compat import max_keyboard_markup,find_max_callback
+    attach={"_type":"INLINE_KEYBOARD","callbackId":"id","keyboard":{"buttons":[[
+        {"type":"LINK","text":"site","url":"https://example.org"},
+        {"type":"CALLBACK","text":"Action","payload":"server-value","intent":"default"},
+        {"type":"REQUEST_CONTACT","text":"Private"},
+        {"type":"LINK","text":"Unsafe","url":"javascript:alert(1)"}]]}}
+    buttons=max_keyboard_markup(attach).inline_keyboard[0]
+    assert len(buttons)==2 and buttons[0].url=="https://example.org"
+    token=buttons[1].callback_data[3:]
+    assert "server-value" not in token
+    assert find_max_callback([attach],token)==("id","server-value")
+    assert find_max_callback([attach],"0"*32) is None
+    assert len(max_keyboard_markup(attach,interactive=False).inline_keyboard[0])==1
+
+
+@pytest.mark.asyncio
+async def test_keyboard_callback_revalidates_acl_and_topic():
+    from types import SimpleNamespace as NS
+    from app.tg_handler import _on_max_keyboard_callback
+    query=NS(message=NS(chat_id=-100,message_id=77,message_thread_id=2,is_topic_message=True),
+             data="mk:"+"a"*32,answer=AsyncMock())
+    u=NS(callback_query=query,effective_user=NS(id=99,is_bot=False))
+    store=MagicMock()
+    store.chat_for_topic.return_value=42
+    client=MagicMock(max_message_pair=AsyncMock(return_value=(88,7)),
+                     invoke_max_keyboard_button=AsyncMock(return_value=True))
+    ctx=NS(bot_data={"allowed_user_ids":{11,22},"topic_store":store,"max_client":client},
+           bot=NS(send_message=AsyncMock()))
+    await _on_max_keyboard_callback(u,ctx)
+    client.max_message_pair.assert_not_awaited()
+    u.effective_user.id=22
+    await _on_max_keyboard_callback(u,ctx)
+    client.invoke_max_keyboard_button.assert_not_awaited()
+    client.max_message_pair.return_value=(42,7)
+    await _on_max_keyboard_callback(u,ctx)
+    client.invoke_max_keyboard_button.assert_awaited_once_with(42,7,"a"*32)
+
+
+def test_standalone_custom_emoji_detection():
+    from telegram import MessageEntity
+    from app.message_compat import standalone_custom_emoji
+    entity=MessageEntity("custom_emoji",0,2,custom_emoji_id="123456")
+    assert standalone_custom_emoji("😀",[entity])=="123456"
+    assert standalone_custom_emoji("😀 text",[entity]) is None
+
+
+@pytest.mark.asyncio
+async def test_custom_emoji_lookup_and_permanent_text_fallback(monkeypatch):
+    from app import tg_handler
+    from telegram import Sticker
+    from types import SimpleNamespace as NS
+    sticker=Sticker(file_id="file",file_unique_id="unique",width=512,height=512,
+                    is_animated=False,is_video=False,type="custom_emoji",custom_emoji_id="123")
+    bot=NS(get_custom_emoji_stickers=AsyncMock(return_value=[sticker]))
+    download=AsyncMock(return_value=b"not-webp")
+    monkeypatch.setattr(tg_handler,"_download_tg_file_by_id",download)
+    c=MagicMock(upload_file=AsyncMock(return_value=object()))
+    await _upload_media_by_spec(bot,{"kind":"custom_emoji","custom_emoji_id":"123"},c,42,10000)
+    bot.get_custom_emoji_stickers.assert_awaited_once_with(["123"])
+    c.upload_file.assert_awaited_once()
+    bot.get_custom_emoji_stickers.return_value=[]
+    with pytest.raises(tg_handler.TgFileUnavailable):
+        await _upload_media_by_spec(bot,{"kind":"custom_emoji","custom_emoji_id":"123"},c,42,10000)
+
+
+@pytest.mark.asyncio
+async def test_reply_own_media_not_discarded():
+    from dataclasses import replace
+    from tests.test_replies import TestMaxReplyArrivesAsATelegramReply, _max_reply
+    client,sender=TestMaxReplyArrivesAsATelegramReply()._setup()
+    try:
+        # Keep the actual incoming-message/outbox pipeline, mock only I/O.
+        client.download_file=AsyncMock(return_value=b"image")
+        sender.send_photo=AsyncMock(return_value=MagicMock(message_id=92))
+        msg=replace(_max_reply("117000000000000001"),
+                    attaches=[{"_type":"PHOTO","baseUrl":"https://i.oneme.ru/photo"}])
+        await client._on_message_cb(msg)
+        sender.send_photo.assert_awaited_once()
+        assert await client.outbox.count()==0
+    finally:
+        await client.outbox.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_poll_delivery_stays_in_durable_outbox():
+    from dataclasses import replace
+    from tests.test_replies import TestMaxReplyArrivesAsATelegramReply, _max_reply
+    client,sender=TestMaxReplyArrivesAsATelegramReply()._setup()
+    try:
+        sender.send=AsyncMock(return_value=None)
+        msg=replace(_max_reply("117000000000000001"),link={},text="",attaches=[POLL])
+        await client._on_message_cb(msg)
+        assert await client.outbox.count()==1
+        pending=await client.outbox.pending()
+        assert pending[0].payload["attaches"][0]["pollId"]==9
+    finally:
+        await client.outbox.close()

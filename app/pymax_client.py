@@ -17,6 +17,7 @@ from yarl import URL
 
 from app.config import Settings
 from app.pymax_auth import build_pymax_client
+from app.message_compat import send_literal_max_message, find_max_callback
 from pymax.exceptions import ApiError, UploadError
 
 log = logging.getLogger(__name__)
@@ -1489,13 +1490,19 @@ class PyMaxClient:
         for attempt in range(1, _ATTACHMENT_READY_MAX_ATTEMPTS + 1):
             try:
                 extra = {"reply_to": int(reply_to)} if reply_to else {}
-                message = await self._client.send_message(
-                    int(chat_id),
-                    text=text or None,
-                    attachments=attaches or None,
-                    notify=True,
-                    **extra,
-                )
+                # The public PyMax method parses Markdown and ignores the
+                # bridge's explicit Telegram entities. Preserve the literal
+                # text and entities at the pinned 2.5.0 API boundary.
+                from pymax.api.messages.service import MessageService
+                service = getattr(getattr(getattr(self._client, "_app", None), "api", None), "messages", None)
+                if text and elements is not None and isinstance(service, MessageService):
+                    message = await send_literal_max_message(service, chat_id, text, elements,
+                                                             attaches or None, reply_to)
+                else:
+                    message = await self._client.send_message(
+                        int(chat_id), text=text or None, attachments=attaches or None,
+                        notify=True, **extra,
+                    )
             except VoiceRejectedByMax as exc:
                 # Not a timing problem — re-uploading the same rejected
                 # recording would fail identically every time, so mark it
@@ -1684,6 +1691,39 @@ class PyMaxClient:
                           tg_message_id)
             return None
         return None if pair is None else (int(pair[0]), int(pair[1]))
+
+    async def invoke_max_keyboard_button(self, chat_id, message_id, token):
+        from pymax.types.domain.attachments.keyboards import ButtonType
+        message = await asyncio.wait_for(self._client.get_message(int(chat_id),int(message_id)),
+                                         timeout=USER_LOOKUP_TIMEOUT)
+        if message is None or int(message.id)!=int(message_id) or (
+            message.chat_id is not None and int(message.chat_id)!=int(chat_id)):
+            return False
+        found = find_max_callback([_attachment_to_dict(a) for a in message.attaches],token)
+        if not found:
+            return False
+        callback_id,payload=found
+        response=await asyncio.wait_for(self._client.send_callback(callback_id,ButtonType.CALLBACK,payload),
+                                         timeout=USER_LOOKUP_TIMEOUT)
+        return bool(response.success)
+
+    async def fetch_poll(self, chat_id, message_id):
+        message = await asyncio.wait_for(self._client.get_message(int(chat_id), int(message_id)),
+                                         timeout=USER_LOOKUP_TIMEOUT)
+        if message is None or int(message.id) != int(message_id) or (
+            message.chat_id is not None and int(message.chat_id) != int(chat_id)):
+            return None
+        polls = [_attachment_to_dict(a) for a in message.attaches
+                 if getattr(a, "type", None) == "POLL"]
+        return polls[0] if len(polls) == 1 else None
+
+    async def vote_on_poll(self, chat_id, message_id, poll, answer_ids):
+        poll_id = poll.get("pollId", poll.get("poll_id"))
+        if type(poll_id) is not int:
+            return None
+        state = await asyncio.wait_for(self._client.vote_poll(
+            int(chat_id), int(message_id), poll_id, answer_ids), timeout=USER_LOOKUP_TIMEOUT)
+        return {**poll, "state": _model_dict(state)} if state is not None else None
 
     async def set_reaction(self, chat_id, message_id, emoji: str | None) -> bool:
         """Put our reaction on a MAX message, or take it off with None.
@@ -2249,7 +2289,7 @@ class PyMaxClient:
         url = data.get("url")
         return url if isinstance(url, str) else None
 
-    async def download_file(self, url: str) -> bytes | None:
+    async def download_file(self, url: str, *, _redirects: int = 0) -> bytes | None:
         if not _is_allowed_download_url(url):
             log.warning("Blocked download from disallowed URL: %s", _redact_url(url)[:120])
             return None
@@ -2268,8 +2308,15 @@ class PyMaxClient:
             async with session.get(
                 request_url,
                 headers=request_headers,
-                timeout=aiohttp.ClientTimeout(total=120),
+                timeout=aiohttp.ClientTimeout(total=120), allow_redirects=False,
             ) as resp:
+                if resp.status in (301,302,303,307,308):
+                    from urllib.parse import urljoin
+                    target=resp.headers.get("Location")
+                    if not target or _redirects>=3:
+                        return None
+                    # Revalidate every redirect before any subsequent request.
+                    return await self.download_file(urljoin(url,target),_redirects=_redirects+1)
                 if resp.status != 200:
                     error_body = (await resp.text(errors="replace"))[:200]
                     log.warning(
