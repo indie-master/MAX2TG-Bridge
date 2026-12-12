@@ -753,12 +753,20 @@ async def _deliver_tg_media(bot, max_client, max_chat_id, max_upload_bytes,
     if fallback is not None:
         log.warning("Native MAX media rejected (kind=%s); using %s representation",
                     specs[0].get("kind"), fallback["kind"])
-        return await _deliver_tg_media(
+        ok = await _deliver_tg_media(
             bot, max_client, max_chat_id, max_upload_bytes, caption, elements,
             [fallback], notify=notify, tg_chat_id=tg_chat_id,
             tg_message_id=tg_message_id, warn_transient=warn_transient,
             reply_tg_message_id=reply_tg_message_id,
         )
+        if ok:
+            # Notification failure must not retry an already delivered file.
+            try:
+                await notify("ℹ️ MAX отклонил исходный формат; отправлено " +
+                             ("обычным видео." if fallback["kind"] == "video" else "аудиофайлом."))
+            except Exception:
+                log.warning("Could not report successful media fallback")
+        return ok
 
     return await _surface_send_result(
         resp, bot=bot, tg_chat_id=tg_chat_id, tg_message_id=tg_message_id,

@@ -424,3 +424,65 @@ async def test_native_note_rejection_delivers_regular_video_once(monkeypatch):
     assert [call.args[1]["kind"] for call in upload.await_args_list]==["video_note","video"]
     assert client.send_message.await_count==2
     surface.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_image_sent_as_document_keeps_file_format():
+    from types import SimpleNamespace as NS
+    c=NS(download_file=AsyncMock(return_value=b"png"))
+    s=NS(send_document=AsyncMock(return_value=NS(message_id=7)),send_photo=AsyncMock())
+    await _send_attach({"_type":"FILE","name":"image.png","url":"https://fd2.oneme.ru/file"},
+                       c,s,"H",thread_id=2)
+    assert s.send_document.await_args.kwargs["filename"]=="image.png"
+    s.send_photo.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_legacy_audio_uses_native_audio_pipeline():
+    from types import SimpleNamespace as NS
+    c=NS(download_file=AsyncMock(return_value=b"OggS-test"),
+         download_audio_url=AsyncMock(return_value="https://v2.oneme.ru/audio"))
+    s=NS(send_voice=AsyncMock(return_value=NS(message_id=7)),send=AsyncMock())
+    await _send_attach({"_type":"UNSUPPORTED","audioId":12,"token":"test"},c,s,"H",thread_id=2,
+                       msg=NS(chat_id=42,message_id="5"))
+    c.download_audio_url.assert_awaited_once_with(12,42,"5",token="test")
+    s.send_voice.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cdn_download_keeps_verified_context_and_signed_url(monkeypatch):
+    from types import SimpleNamespace as NS
+    from app import pymax_client
+    import ssl
+    context=ssl.create_default_context()
+    raw=NS(_app=NS(api=NS(uploads=NS(ssl_ctx=context))))
+    c=PyMaxClient.__new__(PyMaxClient)
+    c._client=raw
+    c.max_download_bytes=100
+    async def chunks(n):
+        yield b"file"
+    response=NS(status=200,headers={},content=NS(iter_chunked=chunks))
+    cm=MagicMock()
+    cm.__aenter__=AsyncMock(return_value=response)
+    cm.__aexit__=AsyncMock(return_value=False)
+    session=NS(get=MagicMock(return_value=cm),close=AsyncMock())
+    monkeypatch.setattr(pymax_client.aiohttp,"ClientSession",lambda **kw:session)
+    url="https://fd2.oneme.ru/file?r=%2B%2F%3D"
+    assert await c.download_file(url)==b"file"
+    args,kw=session.get.call_args
+    assert str(args[0])==url and kw["ssl"] is context and kw["allow_redirects"] is False
+    assert context.check_hostname and context.verify_mode==ssl.CERT_REQUIRED
+
+
+@pytest.mark.asyncio
+async def test_animation_asset_is_preferred_over_thumbnail():
+    from types import SimpleNamespace as NS
+    import json
+    data=json.dumps({"v":"5.5","w":512,"h":512,"fr":60,"ip":0,"op":60,"layers":[]}).encode()
+    c=NS(download_file=AsyncMock(return_value=data))
+    s=NS(send_sticker=AsyncMock(return_value=NS(message_id=7)),send=AsyncMock(),send_document=AsyncMock())
+    await _send_attach({"_type":"STICKER","lottieUrl":"https://v2.oneme.ru/animation",
+                        "url":"https://i.oneme.ru/preview"},c,s,"H",thread_id=2)
+    c.download_file.assert_awaited_once_with("https://v2.oneme.ru/animation")
+    assert s.send_sticker.await_args.kwargs["filename"]=="sticker.tgs"
+    s.send_document.assert_not_awaited()
