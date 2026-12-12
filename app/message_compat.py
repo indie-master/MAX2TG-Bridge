@@ -183,3 +183,60 @@ def inline_keyboard_text(attach):
             url=safe_url(button.get("url")) if button.get("type")=="LINK" else None
             parts.append('<a href="'+escape(url,quote=True)+'">'+name+"</a>" if url else name+" <i>(действие только в MAX)</i>")
     return "\n".join(parts)
+
+
+def literal_max_elements(text, elements):
+    """Convert the bridge's persisted codepoint offsets to PyMax UTF-16.
+
+    Existing outbox rows retain the same JSON schema; conversion happens
+    only at the API boundary.
+    """
+    boundaries=[0]
+    for ch in text:
+        boundaries.append(boundaries[-1]+(2 if ord(ch)>0xffff else 1))
+    result=[]
+    supported={"STRONG","EMPHASIZED","STRIKETHROUGH","UNDERLINE","MONOSPACED","LINK"}
+    for e in elements or []:
+        if not isinstance(e,dict):
+            continue
+        a,n,kind=e.get("from"),e.get("length"),e.get("type")
+        if type(a) is not int or type(n) is not int or not 0<=a<a+n<=len(text) or not isinstance(kind,str) or kind not in supported:
+            continue
+        value={"type":kind,"from":boundaries[a],"length":boundaries[a+n]-boundaries[a]}
+        if kind=="LINK":
+            attrs=e.get("attributes")
+            url=safe_url(attrs.get("url")) if isinstance(attrs,dict) else None
+            if not url:
+                continue
+            value["attributes"]={"url":url}
+        result.append(value)
+    return result
+
+
+async def send_literal_max_message(service, chat_id, text, elements, attachments, reply_to=None):
+    """PyMax 2.5.0 has no public explicit-element argument.
+
+    Use the pinned service's own attachment preparation, CID counter and
+    attachment-ready recovery; replace only its Markdown parsing step.
+    No global monkeypatch and no retry on ambiguous delivery errors.
+    """
+    from pymax.api.messages.payloads import SendMessagePayload, SendMessagePayloadMessage, ReplyLink
+    from pymax.api.binding import bind_api_model
+    from pymax.api.response import require_payload_model
+    from pymax.exceptions import ApiError
+    from pymax.protocol import Opcode
+    from pymax.types.domain import Message
+
+    attaches=await service._upload_attachments(attachments)
+    message=SendMessagePayloadMessage(text=text,cid=service._next_cid(),
+                elements=literal_max_elements(text,elements),attaches=attaches,
+                link=ReplyLink(message_id=int(reply_to)) if reply_to else None)
+    frame=SendMessagePayload(chat_id=int(chat_id),message=message,notify=True)
+    try:
+        response=await service.app.invoke(Opcode.MSG_SEND,frame.to_payload())
+    except ApiError as exc:
+        if exc.error!="attachment.not.ready":
+            raise
+        await service._process_attachment_error(attaches)
+        response=await service.app.invoke(Opcode.MSG_SEND,frame.to_payload())
+    return bind_api_model(service.app,require_payload_model(response,Message))

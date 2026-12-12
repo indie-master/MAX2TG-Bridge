@@ -17,6 +17,7 @@ from yarl import URL
 
 from app.config import Settings
 from app.pymax_auth import build_pymax_client
+from app.message_compat import send_literal_max_message
 from pymax.exceptions import ApiError, UploadError
 
 log = logging.getLogger(__name__)
@@ -1489,13 +1490,19 @@ class PyMaxClient:
         for attempt in range(1, _ATTACHMENT_READY_MAX_ATTEMPTS + 1):
             try:
                 extra = {"reply_to": int(reply_to)} if reply_to else {}
-                message = await self._client.send_message(
-                    int(chat_id),
-                    text=text or None,
-                    attachments=attaches or None,
-                    notify=True,
-                    **extra,
-                )
+                # The public PyMax method parses Markdown and ignores the
+                # bridge's explicit Telegram entities. Preserve the literal
+                # text and entities at the pinned 2.5.0 API boundary.
+                from pymax.api.messages.service import MessageService
+                service = getattr(getattr(getattr(self._client, "_app", None), "api", None), "messages", None)
+                if text and elements is not None and isinstance(service, MessageService):
+                    message = await send_literal_max_message(service, chat_id, text, elements,
+                                                             attaches or None, reply_to)
+                else:
+                    message = await self._client.send_message(
+                        int(chat_id), text=text or None, attachments=attaches or None,
+                        notify=True, **extra,
+                    )
             except VoiceRejectedByMax as exc:
                 # Not a timing problem — re-uploading the same rejected
                 # recording would fail identically every time, so mark it

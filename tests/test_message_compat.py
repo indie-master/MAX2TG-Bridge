@@ -183,3 +183,57 @@ def test_flags_from_environment(monkeypatch):
     monkeypatch.setenv("MAX_ALLOW_MESSAGE_EDIT","true")
     s=load_settings()
     assert s.allow_message_edit and not s.allow_message_delete and not s.allow_chat_delete
+
+
+def test_outgoing_entities_use_utf16_and_keep_literal_text():
+    from app.message_compat import literal_max_elements
+    assert literal_max_elements("😀abc",[{"type":"STRONG","from":1,"length":3}])==[
+        {"type":"STRONG","from":2,"length":3}]
+    assert literal_max_elements("x",[{"type":"LINK","from":0,"length":1,
+                                       "attributes":{"url":"javascript:alert(1)"}}])==[]
+
+
+@pytest.mark.asyncio
+async def test_literal_max_wire_payload_with_real_pymax_service():
+    from types import SimpleNamespace as NS
+    from pymax.api.messages.service import MessageService
+    from pymax.protocol import Opcode
+    from app.message_compat import send_literal_max_message
+    app=NS(invoke=AsyncMock(return_value=NS(payload={"id":123,"time":1,"type":"USER",
+                                                    "chatId":42,"text":"😀**literal**"})))
+    service=MessageService(app)
+    app.api=NS(messages=service)
+    msg=await send_literal_max_message(service,42,"😀**literal**",
+                [{"type":"STRONG","from":3,"length":7}],None,reply_to=8)
+    assert msg.id==123
+    opcode,wire=app.invoke.await_args.args
+    assert opcode==Opcode.MSG_SEND
+    assert wire["message"]["text"]=="😀**literal**"
+    assert wire["message"]["elements"]==[{"type":"STRONG","from":4,"length":7}]
+    assert wire["message"]["link"]["messageId"]==8
+
+
+@pytest.mark.asyncio
+async def test_audio_url_fallback_and_call_notification():
+    from types import SimpleNamespace as NS
+    c=NS(download_audio_url=AsyncMock(return_value="https://i.oneme.ru/audio"),
+         download_file=AsyncMock(return_value=b"ogg"))
+    s=NS(send_voice=AsyncMock(return_value=NS(message_id=7)),send=AsyncMock())
+    await _send_attach({"_type":"AUDIO","audioId":12},c,s,"H",thread_id=2,
+                       msg=NS(chat_id=42,message_id="5"))
+    c.download_audio_url.assert_awaited_once_with(12,42,"5",token=None)
+    s.send_voice.assert_awaited_once()
+    await _send_attach({"_type":"CALL","callType":"VIDEO","hangupType":"MISSED"},c,s,"H",thread_id=2)
+    assert "Видеозвонок — пропущен" in s.send.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_album_is_not_acknowledged_if_one_upload_failed(monkeypatch):
+    from app import tg_handler
+    upload=AsyncMock(side_effect=[object(),None])
+    monkeypatch.setattr(tg_handler,"_upload_media_by_spec",upload)
+    c=MagicMock(send_message=AsyncMock())
+    result=await tg_handler._deliver_tg_media(MagicMock(),c,42,1000,"",[],[{},{}],
+            notify=AsyncMock(),tg_chat_id=-100,tg_message_id=8)
+    assert result is False
+    c.send_message.assert_not_awaited()

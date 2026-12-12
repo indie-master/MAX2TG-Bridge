@@ -343,6 +343,10 @@ async def _send_attach(
 
     if atype == "AUDIO":
         url = attach.get("url")
+        audio_id = attach.get("audioId", attach.get("audio_id"))
+        if not url and audio_id is not None and msg is not None and msg.message_id:
+            url = await client.download_audio_url(audio_id, msg.chat_id, msg.message_id,
+                                                  token=attach.get("token"))
         if url:
             data = await client.download_file(url)
             if data:
@@ -408,6 +412,12 @@ async def _send_attach(
         if type(contact_id) is int:
             text += f" (MAX ID: {contact_id})"
         return await sender.send(text, message_thread_id=thread_id, chat_id=chat_id)
+
+    if atype == "CALL":
+        kind = {"AUDIO":"Аудиозвонок", "VIDEO":"Видеозвонок"}.get(attach.get("callType"), "Звонок")
+        outcome = {"MISSED":"пропущен","REJECTED":"отклонён","CANCELED":"отменён","HUNGUP":"завершён"}.get(attach.get("hangupType"))
+        return await sender.send(f"{header_text}\n📞 {kind}" + (f" — {outcome}" if outcome else ""),
+                                 message_thread_id=thread_id, chat_id=chat_id)
 
     log.info("Unknown attach type %s, sending as info", atype)
     return await sender.send(f"{header_text}\n<i>[вложение: {escape(atype or 'unknown')}]</i>", message_thread_id=thread_id, chat_id=chat_id)

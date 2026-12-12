@@ -40,3 +40,5 @@ instead of blindly replaying old state. Never run both installations.
   explicit opt-in with a configured ACL. Authentication safety is unchanged.
 - Live service and account-specific behavior are not certified by unit tests. Do not deploy
   this development branch until CI and the relevant live integration checks pass.
+
+Additional checks: Telegram entities are serialized as UTF-16 MAX elements at the pinned 2.5.0 boundary. Literal Markdown characters are not silently stripped. Transient partial-album upload failure retains the original outbox item. Missed calls are informational only; no voice/video calling bridge.

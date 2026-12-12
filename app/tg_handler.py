@@ -701,6 +701,10 @@ async def _deliver_tg_media(bot, max_client, max_chat_id, max_upload_bytes,
             if warn_transient:
                 await notify("⚠️ Не удалось загрузить файл в MAX — повторю попытку позже.")
 
+    if transient:
+        # Never acknowledge an incomplete album on a transient upload
+        # failure. Retain the full durable outbox row for a later retry.
+        return False
     if not attaches:
         if unavailable and not transient:
             # Nothing left that a retry could fix.
