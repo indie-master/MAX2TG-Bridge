@@ -6,7 +6,7 @@ RUN pip install --no-cache-dir --progress-bar off -r requirements.txt
 
 FROM python:3.12-slim AS base
 ENV MALLOC_ARENA_MAX=2 PYTHONUNBUFFERED=1
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg librlottie0-1 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=builder /usr/local/lib/python3.12/site-packages/ /usr/local/lib/python3.12/site-packages/

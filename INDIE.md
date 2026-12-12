@@ -52,3 +52,9 @@ Live acceptance follow-up: keep the shared MAX account's reaction events (both o
 Live log follow-up: explicit video.not.found for a freshly uploaded single voice or video note triggers one alternate local representation (audio file or normal video). No fallback on ambiguous timeout or ordinary/remote video rejection. Native delivery remains preferred; alternate representation is not native-format success. Reaction success now requires matching reactionInfo or readback. Already-voted polls report the existing shared-account vote and refresh without another voting request.
 
 Pilot 0.11.5-indie.2-dev.1 keeps explicit FILE attachments as documents, uses the unified audio path for legacy UNSUPPORTED voice, and informs the topic if a native voice/note had to be represented as an ordinary audio file/video. Separate image tag preserves the previous pilot image.
+
+## dev.2 acceptance candidate
+
+- On explicit native voice rejection, try the original PyMax 2.5.0 voice protocol with re-encoded Opus. Do not send an OGG document instead. Native server acceptance is still a live gate.
+- TGS/WebM stickers are converted to actual GIF bytes in a bounded subprocess. MAX receives a GIF document; inline animation playback is a live acceptance gate. Invalid conversion remains pending rather than being sent as an unreadable TGS.
+- New Telegram-origin polls are monitored every 20 seconds (up to 10 per sweep, 30 days). Notifications are replies in the original topic, using only voter IDs exposed by non-anonymous MAX polls. For an existing Telegram-origin poll, reply /poll once to register it. This does not modify Telegram's independent native poll counters. Partial voter lists cannot establish all identities or removals. Snapshot persists after successful notification; a crash between delivery and DB commit may duplicate a notice.

@@ -163,10 +163,14 @@ async def test_sticker_preserves_bytes_and_animation_upload(monkeypatch):
     assert c.upload_photo.await_args.args[0].startswith(b"\x89PNG")
     assert c.upload_photo.await_args.kwargs["filename"]=="sticker.png"
     download.return_value=b"animated"
+    converter=AsyncMock(return_value=b"GIF89a-test")
+    monkeypatch.setattr("app.sticker_convert.sticker_to_gif",converter)
     await _upload_media_by_spec(MagicMock(),{"kind":"sticker","file_id":"y","filename":"sticker.tgs",
                                              "mimetype":"application/x-tgsticker"},c,42,100000)
     c.upload_file.assert_awaited_once()
-    assert c.upload_file.await_args.args[0]==b"animated"
+    assert c.upload_file.await_args.args[0]==b"GIF89a-test"
+    assert c.upload_file.await_args.kwargs["filename"]=="sticker.gif"
+    converter.assert_awaited_once()
     await _upload_media_by_spec(MagicMock(),{"kind":"animation","file_id":"z","mimetype":"video/mp4"},c,42,100000)
     c.upload_video.assert_awaited_once()
 
@@ -396,7 +400,7 @@ def test_real_pymax_media_wire_payloads():
     assert items[2]["_type"]=="FILE" and items[2]["fileId"]==14
 
 
-@pytest.mark.parametrize("kind,expected", [("voice","audio"),("video_note","video"),("video",None),("document",None)])
+@pytest.mark.parametrize("kind,expected", [("voice","voice_native"),("voice_native",None),("video_note","video"),("video",None),("document",None)])
 def test_native_media_fallback_only_for_explicit_rejection(kind,expected):
     from app.tg_handler import _rejected_native_media_fallback
     spec={"kind":kind,"file_id":"original"}

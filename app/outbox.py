@@ -383,6 +383,48 @@ class Outbox:
         )
         await conn.commit()
 
+    async def _poll_watch_conn(self):
+        conn=await self._get_conn()
+        await conn.execute("""CREATE TABLE IF NOT EXISTS poll_watch (
+            max_chat_id TEXT NOT NULL, max_message_id TEXT NOT NULL,
+            tg_chat_id TEXT NOT NULL, tg_message_id INTEGER NOT NULL,
+            snapshot TEXT NOT NULL DEFAULT '{}', created_at REAL NOT NULL,
+            checked_at REAL NOT NULL DEFAULT 0,
+            PRIMARY KEY(max_chat_id,max_message_id,tg_chat_id,tg_message_id))""")
+        return conn
+
+    async def watch_poll(self, max_chat_id, max_message_id, tg_chat_id, tg_message_id):
+        if None in (max_chat_id,max_message_id,tg_chat_id,tg_message_id):
+            return
+        conn=await self._poll_watch_conn()
+        await conn.execute("INSERT OR IGNORE INTO poll_watch "
+                           "(max_chat_id,max_message_id,tg_chat_id,tg_message_id,created_at) "
+                           "VALUES(?,?,?,?,?)",
+                           (str(max_chat_id),str(max_message_id),str(tg_chat_id),int(tg_message_id),time.time()))
+        await conn.commit()
+
+    async def due_poll_watches(self):
+        conn=await self._poll_watch_conn()
+        now=time.time()
+        await conn.execute("DELETE FROM poll_watch WHERE created_at < ?",(now-30*86400,))
+        async with conn.execute("SELECT max_chat_id,max_message_id,tg_chat_id,tg_message_id,snapshot "
+                                "FROM poll_watch WHERE checked_at < ? "
+                                "ORDER BY checked_at LIMIT 10",(now-20,)) as cur:
+            rows=await cur.fetchall()
+        for mc,mid,tc,tm,_ in rows:
+            await conn.execute("UPDATE poll_watch SET checked_at=? WHERE max_chat_id=? "
+                               "AND max_message_id=? AND tg_chat_id=? AND tg_message_id=?",
+                               (now,mc,mid,tc,tm))
+        await conn.commit()
+        return [(mc,mid,tc,tm,json.loads(data)) for mc,mid,tc,tm,data in rows]
+
+    async def update_poll_watch(self,mc,mid,tc,tm,snapshot):
+        conn=await self._poll_watch_conn()
+        await conn.execute("UPDATE poll_watch SET snapshot=? WHERE max_chat_id=? AND max_message_id=? "
+                           "AND tg_chat_id=? AND tg_message_id=?",
+                           (json.dumps(snapshot,ensure_ascii=False),str(mc),str(mid),str(tc),int(tm)))
+        await conn.commit()
+
     async def save_max_chats(self, chats: list[dict], *, complete: bool) -> None:
         """Store the MAX chat list. ``complete`` says the list is the whole
         account: only then do chats missing from it go — a walk cut short

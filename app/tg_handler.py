@@ -641,6 +641,14 @@ async def _upload_media_by_spec(bot, spec: dict, max_client, max_chat_id, max_up
                                             filename=spec.get("filename") or "animation.gif",
                                             mimetype=spec.get("mimetype") or "image/gif")
     if kind == "sticker":
+        if spec.get("mimetype") in ("application/x-tgsticker", "video/webm"):
+            from app.sticker_convert import sticker_to_gif
+            gif = await sticker_to_gif(data, spec["mimetype"], max_upload_bytes)
+            if not gif:
+                log.warning("Animated sticker conversion failed; keeping outbox for retry")
+                return None
+            return await max_client.upload_file(gif, chat_id=max_chat_id,
+                                                filename="sticker.gif", mimetype="image/gif")
         if spec.get("mimetype") == "image/webp":
             try:
                 from PIL import Image
@@ -657,6 +665,10 @@ async def _upload_media_by_spec(bot, spec: dict, max_client, max_chat_id, max_up
         return await max_client.upload_file(data, chat_id=max_chat_id,
                                             filename=spec.get("filename") or "sticker",
                                             mimetype=spec.get("mimetype") or "application/octet-stream")
+    if kind == "voice_native":
+        return await max_client.upload_audio(
+            data, chat_id=max_chat_id, filename="voice.ogg", mimetype="audio/ogg",
+            duration=spec.get("duration_ms"), native_protocol=True)
     if kind == "voice":
         return await max_client.upload_audio(
             data, chat_id=max_chat_id,
@@ -759,19 +771,26 @@ async def _deliver_tg_media(bot, max_client, max_chat_id, max_upload_bytes,
             tg_message_id=tg_message_id, warn_transient=warn_transient,
             reply_tg_message_id=reply_tg_message_id,
         )
-        if ok:
+        if ok and fallback["kind"] == "video":
             # Notification failure must not retry an already delivered file.
             try:
                 await notify("ℹ️ MAX отклонил исходный формат; отправлено " +
-                             ("обычным видео." if fallback["kind"] == "video" else "аудиофайлом."))
+                             "обычным видео.")
             except Exception:
                 log.warning("Could not report successful media fallback")
         return ok
 
-    return await _surface_send_result(
+    ok = await _surface_send_result(
         resp, bot=bot, tg_chat_id=tg_chat_id, tg_message_id=tg_message_id,
         notify=notify, max_client=max_client, max_chat_id=max_chat_id,
     )
+    if ok and len(specs)==1 and specs[0].get("kind")=="poll" and isinstance(resp,dict) and resp.get("id") is not None:
+        try:
+            await max_client.outbox.watch_poll(max_chat_id,resp["id"],tg_chat_id,tg_message_id)
+        except Exception:
+            # The MAX poll already exists. Never recreate it on a watch failure.
+            log.exception("Could not persist poll watch; use /poll on the original")
+    return ok
 
 
 def _rejected_native_media_fallback(specs, response):
@@ -786,7 +805,7 @@ def _rejected_native_media_fallback(specs, response):
     if spec.get("kind") == "video_note":
         return {**spec, "kind": "video", "filename": "video_note.mp4", "mimetype": "video/mp4"}
     if spec.get("kind") == "voice":
-        return {**spec, "kind": "audio", "filename": "voice.ogg", "mimetype": "audio/ogg"}
+        return {**spec, "kind": "voice_native", "filename": "voice.ogg", "mimetype": "audio/ogg"}
     return None
 
 
@@ -986,6 +1005,8 @@ async def _poll_action(update, context, *, refresh=False, answer_id=None):
         if poll is None:
             await respond("Опрос MAX недоступен.")
             return
+        if refresh and not query and isinstance(getattr(getattr(message,"reply_to_message",None),"poll",None),Poll):
+            await client.outbox.watch_poll(pair[0],pair[1],tg_chat_id,reply_id)
         if not refresh:
             if answer_id is not None:
                 if poll_flags(poll) & (2|8):

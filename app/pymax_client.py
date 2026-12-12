@@ -859,7 +859,15 @@ def _patch_voice_upload_user_agent() -> None:
         return
     from pymax.api.uploads.service import UploadService
 
-    UploadService.upload_voice = _upload_voice_without_mangled_user_agent
+    original_upload_voice = UploadService.upload_voice
+
+    async def upload_voice(service, voice):
+        if getattr(voice, "_indie_native_protocol", False) is True:
+            log.info("Voice upload: using original PyMax 2.5.0 protocol")
+            return await original_upload_voice(service, voice)
+        return await _upload_voice_without_mangled_user_agent(service, voice)
+
+    UploadService.upload_voice = upload_voice
     _PATCHED_VOICE_UPLOAD_USER_AGENT = True
     log.debug("Patched pymax voice upload to stop mangling the User-Agent header")
 
@@ -1854,9 +1862,18 @@ class PyMaxClient:
         mimetype: str = "audio/ogg",
         duration: int | None = None,
         timeout: float = 60.0,
+        native_protocol: bool = False,
     ):
         from pymax import Voice
 
+        if native_protocol:
+            converted = await _transcode_audio(data, ["-vn","-c:a","libopus","-b:a","32k",
+                "-ar","48000","-ac","1","-frame_duration","20","-f","ogg"])
+            if not converted or not converted.startswith(b"OggS"):
+                return None
+            voice = Voice(raw=converted, name=filename, duration=duration)
+            voice._indie_native_protocol = True
+            return voice
         return Voice(raw=data, name=filename, duration=duration)
 
     async def open_by_link(self, link: str) -> dict:

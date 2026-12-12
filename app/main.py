@@ -14,6 +14,7 @@ from app.config import load_settings
 from app.health import start_health_server
 from app.max_listener import create_pymax_client
 from app.outbox_retry import run_outbox_retry_loop
+from app.poll_watch import run_poll_watch
 from app.pymax_auth import ManualAuthRequired, manual_auth_allowed, require_saved_session
 from app.tg_handler import build_tg_app
 from app.tg_sender import TelegramSender, retry_until_reachable
@@ -171,6 +172,7 @@ async def main():
     outbox_retry_task = asyncio.create_task(
         run_outbox_retry_loop(client, sender, max_upload_bytes)
     )
+    poll_task = asyncio.create_task(run_poll_watch(client,sender))
     fatal = False
     try:
         while True:
@@ -188,9 +190,9 @@ async def main():
             log.warning("Could not notify Telegram about MAX failure")
     finally:
         log.info("Shutting down...")
-        for task in (telegram_task, outbox_retry_task):
+        for task in (telegram_task, outbox_retry_task, poll_task):
             task.cancel()
-        await asyncio.gather(telegram_task, outbox_retry_task, return_exceptions=True)
+        await asyncio.gather(telegram_task, outbox_retry_task, poll_task, return_exceptions=True)
         with contextlib.suppress(Exception):
             await client.close()
         if tg_app:
