@@ -37,7 +37,11 @@ def render_tgs(data):
         (op-ip)/fr<=MAX_SECONDS and op<=1000
     ):
         raise ValueError("invalid animation dimensions or duration")
-    lib = C.CDLL("librlottie.so.0")
+    # Debian's ABI-renamed runtime package installs librlottie.so.0-1.
+    try:
+        lib = C.CDLL("librlottie.so.0-1")
+    except OSError:
+        lib = C.CDLL("librlottie.so.0")
     lib.lottie_animation_from_data.argtypes = [C.c_char_p,C.c_char_p,C.c_char_p]
     lib.lottie_animation_from_data.restype = C.c_void_p
     lib.lottie_animation_destroy.argtypes = [C.c_void_p]
@@ -79,24 +83,21 @@ def render_tgs(data):
 async def sticker_to_gif(data, mime, limit):
     if not data or len(data)>MAX_INPUT:
         return None
-    if mime == "application/x-tgsticker":
-        cmd = [sys.executable,"-m","app.sticker_convert"]
-    elif mime == "video/webm":
-        cmd = ["ffmpeg","-nostdin","-hide_banner","-loglevel","error",
-               "-threads","1","-f","webm","-i","pipe:0","-t","3.1",
-               "-vf","fps=15,scale=256:256:force_original_aspect_ratio=decrease:flags=lanczos",
-               "-an","-loop","0","-fs",str(MAX_OUTPUT),"-f","gif","pipe:1"]
-    else:
+    if mime not in ("application/x-tgsticker","video/webm"):
         return None
+    cmd = [sys.executable,"-m","app.sticker_convert",mime]
     proc = await asyncio.create_subprocess_exec(*cmd,stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
     try:
         result,_ = await asyncio.wait_for(proc.communicate(data),30)
-    except (TimeoutError, asyncio.CancelledError):
+    except (TimeoutError, asyncio.CancelledError) as exc:
         if proc.returncode is None:
-            proc.kill()
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
         await proc.wait()
-        if sys.exc_info()[0] is asyncio.CancelledError:
+        if isinstance(exc,asyncio.CancelledError):
             raise
         return None
     if proc.returncode or not result.startswith((b"GIF87a",b"GIF89a")) or len(result)>min(limit,MAX_OUTPUT):
@@ -116,6 +117,12 @@ if __name__ == "__main__":
     # Native renderer handles untrusted JSON in a killable subprocess.
     resource.setrlimit(resource.RLIMIT_CPU,(15,15))
     resource.setrlimit(resource.RLIMIT_AS,(512*1024*1024,512*1024*1024))
+    if len(sys.argv)==2 and sys.argv[1]=="video/webm":
+        os.execvp("ffmpeg",["ffmpeg","-nostdin","-hide_banner","-loglevel","error",
+            "-threads","1","-filter_threads","1","-max_alloc","67108864",
+            "-protocol_whitelist","pipe","-f","webm","-i","pipe:0","-t","3.1",
+            "-vf","fps=15,scale=256:256:force_original_aspect_ratio=decrease:flags=lanczos",
+            "-an","-loop","0","-fs",str(MAX_OUTPUT),"-f","gif","pipe:1"])
     data = sys.stdin.buffer.read(MAX_INPUT+1)
     if len(data)>MAX_INPUT:
         raise SystemExit(2)

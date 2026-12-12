@@ -490,3 +490,49 @@ async def test_animation_asset_is_preferred_over_thumbnail():
     c.download_file.assert_awaited_once_with("https://v2.oneme.ru/animation")
     assert s.send_sticker.await_args.kwargs["filename"]=="sticker.tgs"
     s.send_document.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_native_voice_second_attempt_never_creates_a_document(monkeypatch):
+    from app import tg_handler
+    client=MagicMock(send_message=AsyncMock(side_effect=[
+        {"_max_error":{"code":"video.not.found"}},{"id":123}]))
+    upload=AsyncMock(side_effect=["legacy-voice","native-voice"])
+    surface=AsyncMock(return_value=True)
+    monkeypatch.setattr(tg_handler,"_upload_media_by_spec",upload)
+    monkeypatch.setattr(tg_handler,"_surface_send_result",surface)
+    notify=AsyncMock()
+    ok=await tg_handler._deliver_tg_media(MagicMock(),client,42,10000,"",[],
+        [{"kind":"voice","file_id":"original"}],notify=notify,tg_chat_id=-100,tg_message_id=7)
+    assert ok
+    assert [call.args[1]["kind"] for call in upload.await_args_list]==["voice","voice_native"]
+    notify.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_native_voice_wrapper_transcodes_and_marks_upstream_route(monkeypatch):
+    from app import pymax_client
+    from pymax import Voice
+    transcode=AsyncMock(return_value=b"OggS-encoded")
+    monkeypatch.setattr(pymax_client,"_transcode_audio",transcode)
+    client=PyMaxClient.__new__(PyMaxClient)
+    voice=await client.upload_audio(b"input",duration=1234,native_protocol=True)
+    assert isinstance(voice,Voice)
+    assert voice._indie_native_protocol is True
+    assert await voice.read()==b"OggS-encoded"
+    assert await voice.get_duration()==1234
+    transcode.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_new_poll_registration_does_not_resend_confirmed_poll(monkeypatch):
+    from app import tg_handler
+    box=MagicMock(watch_poll=AsyncMock(side_effect=RuntimeError("disk error")))
+    client=MagicMock(outbox=box,send_message=AsyncMock(return_value={"id":123}))
+    monkeypatch.setattr(tg_handler,"_upload_media_by_spec",AsyncMock(return_value=object()))
+    monkeypatch.setattr(tg_handler,"_surface_send_result",AsyncMock(return_value=True))
+    result=await tg_handler._deliver_tg_media(MagicMock(),client,0,10000,"",[],
+        [{"kind":"poll","title":"Q"}],notify=AsyncMock(),tg_chat_id=-100,tg_message_id=7)
+    assert result
+    box.watch_poll.assert_awaited_once_with(0,123,-100,7)
+    client.send_message.assert_awaited_once()
