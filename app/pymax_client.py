@@ -163,33 +163,15 @@ def _patch_voice_ready_resolution() -> None:
     log.debug("Patched pymax attach-ready event resolution for voice messages")
 
 
-_PATCHED_OWN_REACTIONS = False
-
-
-def _patch_ignore_own_reaction_notifications() -> None:
-    """Idempotent — safe to call multiple times.
-
-    pymax 2.5.0 started routing NOTIF_MSG_YOU_REACTED (opcode 156) into the
-    same reaction-update event as everyone else's reactions (opcode 155).
-    The event carries nothing that tells the two apart — ``your_reaction``
-    is set on the ordinary update too once you have reacted to a message —
-    so every reaction you put on in a MAX client started posting a
-    "Реакция на сообщение" line into the topic. 2.4.1 had no mapping for
-    that opcode at all; dropping it restores exactly that behaviour, and
-    other people's reactions keep arriving through opcode 155 as before.
-    A no-op on a pymax without the opcode.
-    """
-    global _PATCHED_OWN_REACTIONS
-    if _PATCHED_OWN_REACTIONS:
-        return
+def _enable_own_reaction_notifications() -> None:
+    """Keep both server reaction event types; native MAX actions are not echoes."""
     from pymax.dispatch import mapping
+    from pymax.dispatch.resolvers import resolve_reaction_update
     from pymax.protocol import Opcode
 
     own = getattr(Opcode, "NOTIF_MSG_YOU_REACTED", None)
     if own is not None:
-        mapping.EVENT_MAP.pop(own, None)
-    _PATCHED_OWN_REACTIONS = True
-    log.debug("Own-reaction notifications are not dispatched as reaction updates")
+        mapping.EVENT_MAP[own] = resolve_reaction_update
 
 
 _PATCHED_ATTACHMENT_WAIT_TIMEOUT = False
@@ -1194,7 +1176,7 @@ class PyMaxClient:
         _patch_attachment_wait_timeout()
         _patch_voice_upload_user_agent()
         _patch_photo_upload_id_lookup()
-        _patch_ignore_own_reaction_notifications()
+        _enable_own_reaction_notifications()
         self.settings = settings
         self.max_download_bytes = settings.max_download_mb * 1024 * 1024
         self.chat_ids: list[int] = []
@@ -2296,6 +2278,11 @@ class PyMaxClient:
 
         host = (urlsplit(url).hostname or "").lower().rstrip(".")
         is_okcdn = host == "okcdn.ru" or host.endswith(".okcdn.ru")
+        # Signed media URLs must retain their exact escaping. Use the same
+        # verified TLS context as the pinned PyMax upload service, only for
+        # existing allowlisted media hosts; never disable TLS verification.
+        uploads = getattr(getattr(getattr(self._client, "_app", None), "api", None), "uploads", None)
+        ssl_context = getattr(uploads, "ssl_ctx", None)
         if is_okcdn:
             session = aiohttp.ClientSession(headers={"User-Agent": _USER_AGENT})
             request_headers = {}
@@ -2303,12 +2290,13 @@ class PyMaxClient:
         else:
             session = aiohttp.ClientSession(headers=_BROWSER_HEADERS)
             request_headers = _HTTP_HEADERS
-            request_url = url
+            request_url = URL(url, encoded=True)
         try:
             async with session.get(
                 request_url,
                 headers=request_headers,
                 timeout=aiohttp.ClientTimeout(total=120), allow_redirects=False,
+                ssl=ssl_context,
             ) as resp:
                 if resp.status in (301,302,303,307,308):
                     from urllib.parse import urljoin
@@ -2316,6 +2304,8 @@ class PyMaxClient:
                     if not target or _redirects>=3:
                         return None
                     # Revalidate every redirect before any subsequent request.
+                    # Release the response before opening the next connection.
+                    resp.release()
                     return await self.download_file(urljoin(url,target),_redirects=_redirects+1)
                 if resp.status != 200:
                     error_body = (await resp.text(errors="replace"))[:200]

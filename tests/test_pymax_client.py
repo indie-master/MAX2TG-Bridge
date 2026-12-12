@@ -1454,28 +1454,14 @@ class TestDownloadAllowlist:
 
 
 class TestOwnReactionNotifications:
-    """pymax 2.5.0 routes NOTIF_MSG_YOU_REACTED (your own reaction, opcode
-    156) into the same reaction-update event as everyone else's, with
-    nothing in the event to tell them apart — so your own reactions in a
-    MAX client started posting lines into the topic."""
-
-    def test_own_reactions_are_not_dispatched(self):
-        from app.pymax_client import _patch_ignore_own_reaction_notifications
+    def test_both_reaction_events_are_dispatched(self):
+        from app.pymax_client import _enable_own_reaction_notifications
         from pymax.dispatch import mapping
         from pymax.protocol import Opcode
-
-        _patch_ignore_own_reaction_notifications()
-
-        own = getattr(Opcode, "NOTIF_MSG_YOU_REACTED", None)
-        if own is not None:
-            assert own not in mapping.EVENT_MAP
+        _enable_own_reaction_notifications()
+        _enable_own_reaction_notifications()
+        assert Opcode.NOTIF_MSG_YOU_REACTED in mapping.EVENT_MAP
         assert Opcode.NOTIF_MSG_REACTIONS_CHANGED in mapping.EVENT_MAP
-
-    def test_patching_twice_is_harmless(self):
-        from app.pymax_client import _patch_ignore_own_reaction_notifications
-
-        _patch_ignore_own_reaction_notifications()
-        _patch_ignore_own_reaction_notifications()
 
 
 class TestVoiceUploadUsesPymaxsSslContext:

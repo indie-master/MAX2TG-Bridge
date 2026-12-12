@@ -217,7 +217,7 @@ async def test_literal_max_wire_payload_with_real_pymax_service():
 async def test_audio_url_fallback_and_call_notification():
     from types import SimpleNamespace as NS
     c=NS(download_audio_url=AsyncMock(return_value="https://i.oneme.ru/audio"),
-         download_file=AsyncMock(return_value=b"ogg"))
+         download_file=AsyncMock(return_value=b"OggS-test"))
     s=NS(send_voice=AsyncMock(return_value=NS(message_id=7)),send=AsyncMock())
     await _send_attach({"_type":"AUDIO","audioId":12},c,s,"H",thread_id=2,
                        msg=NS(chat_id=42,message_id="5"))
@@ -349,3 +349,48 @@ async def test_failed_poll_delivery_stays_in_durable_outbox():
         assert pending[0].payload["attaches"][0]["pollId"]==9
     finally:
         await client.outbox.close()
+
+
+def test_keyboard_is_not_filtered_before_delivery():
+    from app.max_listener import _meaningful_attaches
+    a={"_type":"INLINE_KEYBOARD","keyboard":{"buttons":[]}}
+    assert _meaningful_attaches([a,{"_type":"CONTROL"}])==[a]
+
+
+@pytest.mark.asyncio
+async def test_expired_document_url_is_refreshed_once():
+    from types import SimpleNamespace as NS
+    c=NS(download_file=AsyncMock(side_effect=[None,b"pdf"]),
+         resolve_file_url=AsyncMock(return_value="https://i.oneme.ru/new"))
+    s=NS(send_document=AsyncMock(return_value=NS(message_id=7)),send=AsyncMock())
+    await _send_attach({"_type":"FILE","fileId":12,"name":"a.pdf","url":"https://i.oneme.ru/old"},
+                       c,s,"H",thread_id=2,msg=NS(chat_id=42,message_id="5"))
+    c.resolve_file_url.assert_awaited_once_with(42,"5",12)
+    s.send_document.assert_awaited_once()
+    assert s.send_document.await_args.args[0]==b"pdf"
+
+
+@pytest.mark.asyncio
+async def test_incoming_voice_uses_actual_ogg_conversion(monkeypatch):
+    from types import SimpleNamespace as NS
+    from app import pymax_client
+    conv=AsyncMock(return_value=b"OggS-converted")
+    monkeypatch.setattr(pymax_client,"_transcode_audio",conv)
+    c=NS(download_file=AsyncMock(return_value=b"webm"))
+    s=NS(send_voice=AsyncMock(return_value=NS(message_id=7)),send=AsyncMock())
+    await _send_attach({"_type":"AUDIO","url":"https://i.oneme.ru/audio"},c,s,"H",thread_id=2)
+    conv.assert_awaited_once()
+    assert s.send_voice.await_args.args[0]==b"OggS-converted"
+
+
+def test_real_pymax_media_wire_payloads():
+    from pymax.api.messages.payloads import SendMessagePayload, SendMessagePayloadMessage
+    from pymax.api.uploads.payloads import VoiceAttachPayload, VideoNoteAttachPayload, AttachFilePayload
+    attaches=[VoiceAttachPayload(video_id=12,token="",duration=1000,wave=b"123"),
+              VideoNoteAttachPayload(video_id=13,token="test-token",duration=1000),
+              AttachFilePayload(file_id=14)]
+    frame=SendMessagePayload(chat_id=42,message=SendMessagePayloadMessage(cid=5,elements=[],attaches=attaches))
+    items=frame.to_payload()["message"]["attaches"]
+    assert items[0]["_type"]=="AUDIO" and items[0]["audioId"]==12
+    assert items[1]["_type"]=="VIDEO" and items[1]["videoType"]==1
+    assert items[2]["_type"]=="FILE" and items[2]["fileId"]==14

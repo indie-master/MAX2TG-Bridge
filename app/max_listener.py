@@ -320,19 +320,29 @@ async def _send_attach(
         size = attach.get("size", 0)
         file_id = attach.get("fileId")
         token_url = await _resolve_file_download_url(attach, client, msg)
-        if token_url:
-            data = await client.download_file(token_url)
-            if data:
-                kind = _guess_media_kind(name)
-                if data[:6] in (b"GIF87a", b"GIF89a"):
-                    sent = await sender.send_animation(data, caption=header_text, filename=name,
-                                                       message_thread_id=thread_id, chat_id=chat_id)
-                elif kind == "photo":
-                    sent = await sender.send_photo(data, caption=header_text, filename=name, message_thread_id=thread_id, chat_id=chat_id)
-                elif kind == "video":
-                    sent = await sender.send_video(data, caption=header_text, filename=name, message_thread_id=thread_id, chat_id=chat_id)
-                else:
-                    sent = await sender.send_document(data, caption=header_text, filename=name, message_thread_id=thread_id, chat_id=chat_id)
+        data = await client.download_file(token_url) if token_url else None
+        # A direct CDN URL may have expired. Request a new one by ID once.
+        if not data and _extract_file_url(attach) and file_id is not None and msg is not None and msg.message_id:
+            fresh = await client.resolve_file_url(msg.chat_id, msg.message_id, file_id)
+            if fresh and fresh != token_url:
+                data = await client.download_file(fresh)
+        if data:
+            kind = _guess_media_kind(name)
+            if data[:6] in (b"GIF87a", b"GIF89a"):
+                sent = await sender.send_animation(data, caption=header_text, filename=name,
+                                                   message_thread_id=thread_id, chat_id=chat_id)
+            elif kind == "photo":
+                sent = await sender.send_photo(data, caption=header_text, filename=name, message_thread_id=thread_id, chat_id=chat_id)
+            elif kind == "video":
+                sent = await sender.send_video(data, caption=header_text, filename=name, message_thread_id=thread_id, chat_id=chat_id)
+            else:
+                sent = await sender.send_document(data, caption=header_text, filename=name, message_thread_id=thread_id, chat_id=chat_id)
+            if sent:
+                return sent
+            # Preserve the original document when a media-specific API refuses it.
+            if kind != "document":
+                sent = await sender.send_document(data, caption=header_text, filename=name,
+                                                  message_thread_id=thread_id, chat_id=chat_id)
                 if sent:
                     return sent
         log.warning("FILE content unavailable; sending metadata only: fileId=%s name=%r", file_id, name)
@@ -351,8 +361,26 @@ async def _send_attach(
                                                   token=attach.get("token"))
         if url:
             data = await client.download_file(url)
+            if not data and audio_id is not None and msg is not None and msg.message_id and attach.get("token"):
+                fresh = await client.download_audio_url(audio_id, msg.chat_id, msg.message_id,
+                                                        token=attach.get("token"))
+                if fresh and fresh != url:
+                    data = await client.download_file(fresh)
             if data:
+                # Telegram accepts an Ogg/Opus voice message; recognized
+                # non-Ogg containers need a real conversion, not a .ogg suffix.
+                original = data
+                if data[:4] != b"OggS":
+                    from app.pymax_client import _transcode_audio
+                    converted = await _transcode_audio(data, ["-vn","-c:a","libopus","-ar","48000",
+                                                               "-ac","1","-b:a","32k","-f","ogg"])
+                    if converted:
+                        data = converted
                 sent = await sender.send_voice(data, caption=header_text, message_thread_id=thread_id, chat_id=chat_id)
+                if sent:
+                    return sent
+                sent = await sender.send_document(original, caption=header_text, filename="recording.bin",
+                                                  message_thread_id=thread_id, chat_id=chat_id)
                 if sent:
                     return sent
         return await sender.send(f"{header_text}\n{_attachment_failure(attach)}", message_thread_id=thread_id, chat_id=chat_id)
@@ -554,7 +582,7 @@ def _meaningful_attaches(attaches) -> list[dict]:
     """Attachments that carry content, as opposed to MAX's service ones."""
     return [
         a for a in attaches or []
-        if isinstance(a, dict) and a.get("_type") not in ("CONTROL", "WIDGET", "INLINE_KEYBOARD", None)
+        if isinstance(a, dict) and a.get("_type") not in ("CONTROL", "WIDGET", None)
     ]
 
 
@@ -963,9 +991,8 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
         """Mirror reactions on a MAX message onto its Telegram copy.
 
         The bot's reaction on the paired Telegram message (message_map)
-        shows the most given one; when none are left it is taken off. Ours
-        is counted in MAX like anyone's, so it is left out — it is already
-        in Telegram, where it was set. Telegram lets a bot hold a single
+        shows the most given one, including the shared MAX account's
+        reaction; when none are left it is taken off. Telegram lets a bot hold a single
         reaction from its own fixed set, so one outside it shows as the
         neutral 💊. A message with no Telegram copy, or a reaction Telegram
         refuses, still gets the status line.
@@ -974,7 +1001,13 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
         if thread_id is None:
             return  # no topic yet — nothing sent to this chat so far
         tg_chat_id = sender.resolve_chat_id(event.chat_id)
-        others = _reactions_of_others(event.counters, event.your_reaction)
+        # One account is shared by the MAX app and the bridge. There is no
+        # reliable origin marker on the event; show its actual aggregate,
+        # including the account owner. Telegram never sends a bot its own
+        # reaction updates, so this does not create a forwarding loop.
+        others = _reactions_of_others(event.counters, None)
+        if not others and event.your_reaction:
+            others = [(event.your_reaction, 1)]
 
         tg_message_id = await client.tg_reply_target(
             event.chat_id, event.message_id, tg_chat_id)

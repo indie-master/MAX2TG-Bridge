@@ -83,13 +83,13 @@ class TestMaxReactionOnTheTelegramCopy:
         sender.clear_reaction.assert_awaited_once_with(str(TG_CHAT), 55)
         await client.outbox.close()
 
-    async def test_our_own_reaction_is_not_mirrored_back(self):
-        """It was set in Telegram in the first place."""
+    async def test_shared_account_reaction_is_mirrored_back(self):
+        """The owner may have reacted in a native MAX client."""
         client, sender = await self._setup()
 
         await client._on_reaction_cb(self._event([{"reaction": "👍", "count": 1}], yours="👍"))
 
-        sender.set_reaction.assert_not_called()
+        sender.set_reaction.assert_awaited_once_with(str(TG_CHAT), 55, "👍")
         sender.send.assert_not_called()
         await client.outbox.close()
 
