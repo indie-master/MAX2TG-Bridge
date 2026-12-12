@@ -459,7 +459,7 @@ class TelegramSender:
 
     async def send(self, text: str, message_thread_id: int | None = None,
                     chat_id: str | int | None = None,
-                    reply_to_message_id: int | None = None):
+                    reply_to_message_id: int | None = None, reply_markup=None):
         if not text:
             return None
 
@@ -467,6 +467,8 @@ class TelegramSender:
             text = text[: TG_MAX_LENGTH - 20] + "\n\n[...усечено]"
 
         extra = {}
+        if reply_markup is not None:
+            extra['reply_markup'] = reply_markup
         if reply_to_message_id is not None:
             # A reply whose original was deleted in Telegram still goes out,
             # just without the quote.
@@ -570,6 +572,34 @@ class TelegramSender:
                 message_thread_id=message_thread_id,
             )
         )
+
+    async def send_animation(self, data: bytes, caption="", filename="animation.gif",
+                             message_thread_id=None, chat_id=None):
+        if self._too_large(data, "animation"):
+            return None
+        return await self._retry(lambda: self._bot.send_animation(
+            chat_id=chat_id if chat_id is not None else self._default_chat_id,
+            animation=InputFile(io.BytesIO(data), filename=filename),
+            caption=self._truncate_caption(caption) or None,
+            parse_mode=ParseMode.HTML, message_thread_id=message_thread_id))
+
+    async def send_video_note(self, data: bytes, message_thread_id=None, chat_id=None):
+        if self._too_large(data, "video note"):
+            return None
+        return await self._retry(lambda: self._bot.send_video_note(
+            chat_id=chat_id if chat_id is not None else self._default_chat_id,
+            video_note=InputFile(io.BytesIO(data), filename="video-note.mp4"),
+            message_thread_id=message_thread_id))
+
+    async def send_location(self, latitude, longitude, message_thread_id=None, chat_id=None):
+        return await self._retry(lambda: self._bot.send_location(
+            chat_id=chat_id if chat_id is not None else self._default_chat_id,
+            latitude=latitude, longitude=longitude, message_thread_id=message_thread_id))
+
+    async def send_contact(self, phone, name, message_thread_id=None, chat_id=None):
+        return await self._retry(lambda: self._bot.send_contact(
+            chat_id=chat_id if chat_id is not None else self._default_chat_id,
+            phone_number=phone, first_name=name, message_thread_id=message_thread_id))
 
     async def send_media_group(
         self,

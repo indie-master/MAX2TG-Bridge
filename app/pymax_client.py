@@ -1685,6 +1685,23 @@ class PyMaxClient:
             return None
         return None if pair is None else (int(pair[0]), int(pair[1]))
 
+    async def fetch_poll(self, chat_id, message_id):
+        message = await asyncio.wait_for(self._client.get_message(int(chat_id), int(message_id)),
+                                         timeout=USER_LOOKUP_TIMEOUT)
+        if message is None or int(message.id) != int(message_id):
+            return None
+        polls = [_attachment_to_dict(a) for a in message.attaches
+                 if getattr(a, "type", None) == "POLL"]
+        return polls[0] if len(polls) == 1 else None
+
+    async def vote_on_poll(self, chat_id, message_id, poll, answer_ids):
+        poll_id = poll.get("pollId", poll.get("poll_id"))
+        if type(poll_id) is not int:
+            return None
+        state = await asyncio.wait_for(self._client.vote_poll(
+            int(chat_id), int(message_id), poll_id, answer_ids), timeout=USER_LOOKUP_TIMEOUT)
+        return {**poll, "state": _model_dict(state)} if state is not None else None
+
     async def set_reaction(self, chat_id, message_id, emoji: str | None) -> bool:
         """Put our reaction on a MAX message, or take it off with None.
 

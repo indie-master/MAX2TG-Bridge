@@ -25,3 +25,18 @@ checks migration offline, and starts a single new container. It retains
 the original directory and image. If the candidate may have modified
 credentials or the old-format queue, a failed cutover stops safely
 instead of blindly replaying old state. Never run both installations.
+
+## Compatibility candidate (indie.2-dev)
+
+- Incoming poll snapshots, actual MAX voting via reply /vote and single-choice buttons,
+  explicit refresh via /poll. One shared MAX account means one shared vote.
+- Standard Telegram polls can create MAX polls; quiz conversion is explicitly rejected.
+- MAX formatting uses validated UTF-16 offsets; ordinary text/emoji preserved.
+- Incoming GIFs, video notes, contacts and coordinates use Telegram native APIs where available.
+- Telegram stickers and animations use image/video/file fallbacks (not native MAX stickers).
+- Telegram location/contact/dice messages use readable text via the existing durable outbox.
+- MAX keyboard URLs are represented as links; other actions are explicitly identified as MAX-only.
+- MAX_ALLOW_MESSAGE_DELETE, MAX_ALLOW_CHAT_DELETE, MAX_ALLOW_MESSAGE_EDIT default false,
+  explicit opt-in with a configured ACL. Authentication safety is unchanged.
+- Live service and account-specific behavior are not certified by unit tests. Do not deploy
+  this development branch until CI and the relevant live integration checks pass.

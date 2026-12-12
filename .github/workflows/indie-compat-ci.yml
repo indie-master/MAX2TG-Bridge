@@ -1,0 +1,16 @@
+name: Indie compatibility CI
+on:
+  push:
+    branches: ['feature/indie2-message-compat']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --progress=plain --target test -t max2tg-compat-test .
+      - run: docker build --progress=plain --target runtime -t max2tg-compat-runtime .
+      - run: docker run --rm --network none max2tg-compat-runtime python -m pip check

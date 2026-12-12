@@ -136,7 +136,10 @@ async def main():
         tg_app = build_tg_app(settings.tg_bot_token, client, settings.tg_chat_id,
                               topic_store, allowed_user_ids=settings.tg_allowed_user_ids,
                               proxy_url=settings.tg_proxy,
-                              max_upload_bytes=settings.max_download_mb * 1024 * 1024)
+                              max_upload_bytes=settings.max_download_mb * 1024 * 1024,
+                              allow_message_delete=settings.allow_message_delete,
+                              allow_chat_delete=settings.allow_chat_delete,
+                              allow_message_edit=settings.allow_message_edit)
 
         async def _start_polling() -> None:
             # Each step guarded: a retry runs this again, and starting an
