@@ -167,7 +167,7 @@ def poll_selection(attach,numbers):
     return ids
 
 
-def inline_keyboard_text(attach):
+def inline_keyboard_text(attach, interactive=True):
     keyboard=attach.get("keyboard")
     rows=keyboard.get("buttons") if isinstance(keyboard,dict) else None
     if not isinstance(rows,list):
@@ -181,7 +181,12 @@ def inline_keyboard_text(attach):
                 continue
             name=escape(str(button.get("text") or "Кнопка"))
             url=safe_url(button.get("url")) if button.get("type")=="LINK" else None
-            parts.append('<a href="'+escape(url,quote=True)+'">'+name+"</a>" if url else name+" <i>(действие только в MAX)</i>")
+            if url:
+                parts.append('<a href="'+escape(url,quote=True)+'">'+name+"</a>")
+            elif interactive and _callback_token(attach,button):
+                parts.append(name+" <i>(кнопка ниже)</i>")
+            else:
+                parts.append(name+" <i>(действие только в MAX)</i>")
     return "\n".join(parts)
 
 

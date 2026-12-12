@@ -315,3 +315,37 @@ async def test_custom_emoji_lookup_and_permanent_text_fallback(monkeypatch):
     bot.get_custom_emoji_stickers.return_value=[]
     with pytest.raises(tg_handler.TgFileUnavailable):
         await _upload_media_by_spec(bot,{"kind":"custom_emoji","custom_emoji_id":"123"},c,42,10000)
+
+
+@pytest.mark.asyncio
+async def test_reply_own_media_not_discarded():
+    from dataclasses import replace
+    from tests.test_replies import TestMaxReplyArrivesAsATelegramReply, _max_reply
+    client,sender=TestMaxReplyArrivesAsATelegramReply()._setup()
+    try:
+        # Keep the actual incoming-message/outbox pipeline, mock only I/O.
+        client.download_file=AsyncMock(return_value=b"image")
+        sender.send_photo=AsyncMock(return_value=MagicMock(message_id=92))
+        msg=replace(_max_reply("117000000000000001"),
+                    attaches=[{"_type":"PHOTO","baseUrl":"https://i.oneme.ru/photo"}])
+        await client._on_message_cb(msg)
+        sender.send_photo.assert_awaited_once()
+        assert await client.outbox.count()==0
+    finally:
+        await client.outbox.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_poll_delivery_stays_in_durable_outbox():
+    from dataclasses import replace
+    from tests.test_replies import TestMaxReplyArrivesAsATelegramReply, _max_reply
+    client,sender=TestMaxReplyArrivesAsATelegramReply()._setup()
+    try:
+        sender.send=AsyncMock(return_value=None)
+        msg=replace(_max_reply("117000000000000001"),link={},text="",attaches=[POLL])
+        await client._on_message_cb(msg)
+        assert await client.outbox.count()==1
+        pending=await client.outbox.pending()
+        assert pending[0].payload["attaches"][0]["pollId"]==9
+    finally:
+        await client.outbox.close()

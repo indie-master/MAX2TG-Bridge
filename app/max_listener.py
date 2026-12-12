@@ -508,7 +508,7 @@ async def _handle_linked_message(
                     result = await sender.send(f"{cap}\n{render_poll(attach, instruction=False)}",
                                                message_thread_id=thread_id, chat_id=chat_id)
                 elif attach.get("_type") == "INLINE_KEYBOARD":
-                    result = await sender.send(f"{cap}\n{inline_keyboard_text(attach)}",
+                    result = await sender.send(f"{cap}\n{inline_keyboard_text(attach,interactive=False)}",
                                                message_thread_id=thread_id, chat_id=chat_id,
                                                reply_markup=max_keyboard_markup(attach,interactive=False))
                 else:
@@ -1278,8 +1278,9 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
 
         link = msg.link
         link_type = link.get("type") if isinstance(link, dict) else None
+        meaningful_attaches = _meaningful_attaches(msg.attaches)
 
-        if link_type == "REPLY" and msg.text and not _meaningful_attaches(msg.attaches):
+        if link_type == "REPLY" and msg.text and not meaningful_attaches:
             # A reply to a message the bridge forwarded (or sent) goes out
             # as a Telegram reply to it — Telegram quotes the original
             # itself, so it isn't repeated as a separate message.
@@ -1291,10 +1292,11 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
                     f"{header_text}\n{render_max_text(msg.text, msg.raw)}", message_thread_id=thread_id,
                     chat_id=target_chat_id, reply_to_message_id=reply_to_tg)
                 log.info("Forwarded reply → TG as a reply to message %s", reply_to_tg)
-                if last_message is not None:
-                    await client.remember_tg_anchor(msg.chat_id, target_chat_id,
-                                                    last_message.message_id,
-                                                    max_message_id=msg.message_id)
+                if last_message is None:
+                    raise RuntimeError("Telegram did not accept MAX reply")
+                await client.remember_tg_anchor(msg.chat_id, target_chat_id,
+                                                last_message.message_id,
+                                                max_message_id=msg.message_id)
                 return
 
         if link_type in ("FORWARD", "REPLY"):
@@ -1302,15 +1304,20 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
                 link, link_type, header_text, client, sender, resolver,
                 thread_id=thread_id, msg=msg, chat_id=target_chat_id,
             )
-            if msg.text:
-                last_message = await sender.send(f"{header_text}\n{render_max_text(msg.text, msg.raw)}", message_thread_id=thread_id, chat_id=target_chat_id)
-            log.info("Forwarded link type=%s → TG", link_type)
-            if last_message is not None:
+            if last_message is None:
+                raise RuntimeError("Telegram did not accept quoted/forwarded MAX message")
+            # REPLY may carry both a quoted message and its own media.
+            # Do not mistake the quote for the entire message.
+            if link_type != "REPLY" or not meaningful_attaches:
+                if msg.text:
+                    last_message = await sender.send(f"{header_text}\n{render_max_text(msg.text, msg.raw)}",
+                                                     message_thread_id=thread_id, chat_id=target_chat_id)
+                    if last_message is None:
+                        raise RuntimeError("Telegram did not accept linked MAX text")
+                log.info("Forwarded link type=%s → TG", link_type)
                 await client.remember_tg_anchor(msg.chat_id, target_chat_id, last_message.message_id,
                                                 max_message_id=msg.message_id)
-            return
-
-        meaningful_attaches = _meaningful_attaches(msg.attaches)
+                return
 
         if meaningful_attaches:
             group_caption = header_text
@@ -1335,14 +1342,9 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
                                                 max_message_id=msg.message_id)
                 return
             if grouped is False:
-                fail_msg = await sender.send(
-                    f"{group_caption}\n<i>[группа вложений — не удалось загрузить]</i>",
-                    message_thread_id=thread_id, chat_id=target_chat_id,
-                )
-                if fail_msg is not None:
-                    await client.remember_tg_anchor(msg.chat_id, target_chat_id, fail_msg.message_id,
-                                                    max_message_id=msg.message_id)
-                return
+                # A failed album must not be acknowledged as a text
+                # placeholder; try the individual supported formats.
+                log.warning("Telegram album rejected; trying individual attachments")
 
             text_sent = False
             for i, attach in enumerate(meaningful_attaches):
@@ -1353,25 +1355,29 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
                     cap = header_text
                 try:
                     result = await _send_attach(attach, client, sender, cap, thread_id=thread_id, msg=msg, chat_id=target_chat_id)
-                    if result is not None:
-                        last_message = result
-                        if attach.get("_type") in ("POLL", "INLINE_KEYBOARD"):
-                            await client.remember_tg_anchor(msg.chat_id, target_chat_id,
-                                                            result.message_id,
-                                                            max_message_id=msg.message_id)
+                except TopicGone:
+                    raise
                 except Exception:
-                    log.exception(
-                        "Failed to forward attach _type=%s",
-                        attach.get("_type"),
-                    )
-                    await sender.send(
-                        f"{cap}\n{_attachment_failure(attach)}",
-                        message_thread_id=thread_id, chat_id=target_chat_id,
-                    )
+                    if attach.get("_type") in ("POLL","INLINE_KEYBOARD"):
+                        raise
+                    log.exception("Failed to forward attach _type=%s", attach.get("_type"))
+                    result = await sender.send(f"{cap}\n{_attachment_failure(attach)}",
+                                               message_thread_id=thread_id, chat_id=target_chat_id)
+                if result is None:
+                    # Do not remove the persisted outbox item when even the
+                    # attempted representation did not reach Telegram.
+                    raise RuntimeError("Telegram did not accept MAX attachment")
+                last_message = result
+                if attach.get("_type") in ("POLL", "INLINE_KEYBOARD"):
+                    await client.remember_tg_anchor(msg.chat_id, target_chat_id,
+                                                    result.message_id,
+                                                    max_message_id=msg.message_id)
                 log.info("Processed attach _type=%s", attach.get("_type"))
 
             if msg.text and not text_sent:
                 last_message = await sender.send(f"{header_text}\n{render_max_text(msg.text, msg.raw)}", message_thread_id=thread_id, chat_id=target_chat_id)
+                if last_message is None:
+                    raise RuntimeError("Telegram did not accept MAX attachment caption")
         else:
             if msg.text:
                 body = render_max_text(msg.text, msg.raw)
