@@ -11,7 +11,8 @@ from typing import Any
 from app import outbox
 from app.config import Settings
 from app.message_compat import (render_max_text, render_poll, poll_keyboard, coordinates,
-                                contact_details, inline_keyboard_text)
+                                contact_details, inline_keyboard_text, max_keyboard_markup,
+                                sticker_asset)
 from app.outbox import Outbox
 from app.pymax_client import MaxMessage, MaxReactionEvent, MaxReadEvent, PyMaxClient
 from app.resolver import SAVED_MESSAGES_TITLE, ContactResolver
@@ -227,7 +228,8 @@ async def _send_attach(
                                  reply_markup=poll_keyboard(attach))
     if atype == "INLINE_KEYBOARD":
         return await sender.send(f"{header_text}\n{inline_keyboard_text(attach)}",
-                                 message_thread_id=thread_id, chat_id=chat_id)
+                                 message_thread_id=thread_id, chat_id=chat_id,
+                                 reply_markup=max_keyboard_markup(attach))
 
     # MAX's newer client sends voice messages with `_type=UNSUPPORTED` plus an
     # `audioId` + `token` (our ver=11 client doesn't speak its native AUDIO
@@ -356,24 +358,31 @@ async def _send_attach(
         return await sender.send(f"{header_text}\n{_attachment_failure(attach)}", message_thread_id=thread_id, chat_id=chat_id)
 
     if atype == "STICKER":
-        url = attach.get("url")
-        if url:
+        # Prefer the original animation asset over a static thumbnail.
+        urls = list(dict.fromkeys(u for u in (attach.get("lottieUrl"), attach.get("lottie_url"),
+                                              attach.get("url")) if isinstance(u,str) and u))
+        for url in urls:
             data = await client.download_file(url)
-            if data:
-                if data[:6] in (b"GIF87a", b"GIF89a"):
-                    sent = await sender.send_animation(data, caption=header_text, filename="sticker.gif",
-                                                       message_thread_id=thread_id, chat_id=chat_id)
-                else:
-                    sent = await sender.send_sticker(data, message_thread_id=thread_id, chat_id=chat_id)
-                    if sent:
-                        return await _native_header(sender, sent, header_text, thread_id, chat_id)
+            if not data:
+                continue
+            asset, filename, kind = sticker_asset(data)
+            sent = None
+            if kind == "animation":
+                sent = await sender.send_animation(asset, caption=header_text, filename=filename,
+                                                   message_thread_id=thread_id, chat_id=chat_id)
+            elif kind == "sticker":
+                extra = {} if filename == "sticker.webp" else {"filename":filename}
+                sent = await sender.send_sticker(asset, message_thread_id=thread_id, chat_id=chat_id, **extra)
                 if sent:
-                    return sent
-                sent = await sender.send_document(data, caption=header_text, filename="sticker.webp",
-                                                  message_thread_id=thread_id, chat_id=chat_id)
-                if sent:
-                    return sent
-        return await sender.send(f"{header_text}\n{_attachment_failure(attach)}", message_thread_id=thread_id, chat_id=chat_id)
+                    return await _native_header(sender, sent, header_text, thread_id, chat_id)
+            if sent:
+                return sent
+            sent = await sender.send_document(asset, caption=header_text, filename=filename,
+                                              message_thread_id=thread_id, chat_id=chat_id)
+            if sent:
+                return sent
+        return await sender.send(f"{header_text}\n{_attachment_failure(attach)}",
+                                 message_thread_id=thread_id, chat_id=chat_id)
 
     if atype == "SHARE":
         share_url = attach.get("url", "")
@@ -498,6 +507,10 @@ async def _handle_linked_message(
                 if attach.get("_type") == "POLL":
                     result = await sender.send(f"{cap}\n{render_poll(attach, instruction=False)}",
                                                message_thread_id=thread_id, chat_id=chat_id)
+                elif attach.get("_type") == "INLINE_KEYBOARD":
+                    result = await sender.send(f"{cap}\n{inline_keyboard_text(attach)}",
+                                               message_thread_id=thread_id, chat_id=chat_id,
+                                               reply_markup=max_keyboard_markup(attach,interactive=False))
                 else:
                     result = await _send_attach(attach, client, sender, cap, thread_id=thread_id, msg=msg, chat_id=chat_id)
                 if result is not None:
@@ -1009,6 +1022,15 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
         header = _header(escape(raw_sender), escape(resolver.chat_name(msg.chat_id)),
                          resolver.is_dm(msg.chat_id), msg.is_self)
         body = f"\n{render_max_text(msg.text, msg.raw)}" if msg.text else ""
+        polls = [a for a in msg.attaches or [] if isinstance(a,dict) and a.get("_type")=="POLL"]
+        if len(polls)==1:
+            try:
+                await sender.bot.edit_message_text(chat_id=tg_chat_id,message_id=tg_id,
+                    text=f"{header}{body}\n{render_poll(polls[0])}",parse_mode="HTML",
+                    reply_markup=poll_keyboard(polls[0]))
+            except Exception:
+                log.warning("MAX poll update could not be applied to Telegram")
+            return
         log.info("MAX edit of message %s in chat %s → Telegram message %s",
                  msg.message_id, msg.chat_id, tg_id)
         if await sender.edit_text_or_caption(
@@ -1333,7 +1355,7 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
                     result = await _send_attach(attach, client, sender, cap, thread_id=thread_id, msg=msg, chat_id=target_chat_id)
                     if result is not None:
                         last_message = result
-                        if attach.get("_type") == "POLL":
+                        if attach.get("_type") in ("POLL", "INLINE_KEYBOARD"):
                             await client.remember_tg_anchor(msg.chat_id, target_chat_id,
                                                             result.message_id,
                                                             max_message_id=msg.message_id)

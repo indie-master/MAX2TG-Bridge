@@ -240,3 +240,111 @@ async def send_literal_max_message(service, chat_id, text, elements, attachments
         await service._process_attachment_error(attaches)
         response=await service.app.invoke(Opcode.MSG_SEND,frame.to_payload())
     return bind_api_model(service.app,require_payload_model(response,Message))
+
+
+def _keyboard_rows(attach):
+    keyboard=attach.get("keyboard")
+    rows=keyboard.get("buttons") if isinstance(keyboard,dict) else None
+    return rows if isinstance(rows,list) else []
+
+
+def _callback_token(attach,button):
+    import hashlib
+    import json
+    cid=attach.get("callbackId",attach.get("callback_id"))
+    payload=button.get("payload")
+    if button.get("type")!="CALLBACK" or not isinstance(cid,str) or not cid or not isinstance(payload,str):
+        return None
+    material=json.dumps([cid,payload,button.get("text"),button.get("intent")],
+                        ensure_ascii=False,separators=(",",":")).encode()
+    return hashlib.sha256(material).hexdigest()[:32]
+
+
+def max_keyboard_markup(attach,interactive=True):
+    rows=[]
+    for row in _keyboard_rows(attach)[:20]:
+        if not isinstance(row,list):
+            continue
+        buttons=[]
+        for button in row[:8]:
+            if not isinstance(button,dict):
+                continue
+            label=str(button.get("text") or "Кнопка")[:64]
+            if button.get("type")=="LINK":
+                url=safe_url(button.get("url"))
+                if url:
+                    buttons.append(InlineKeyboardButton(label,url=url))
+            elif interactive:
+                token=_callback_token(attach,button)
+                if token:
+                    buttons.append(InlineKeyboardButton(label,callback_data="mk:"+token))
+        if buttons:
+            rows.append(buttons)
+    return InlineKeyboardMarkup(rows) if rows else None
+
+
+def find_max_callback(attaches, token):
+    """Match only buttons still present on the actual fetched MAX message."""
+    import hmac
+    for attach in attaches:
+        if not isinstance(attach,dict) or attach.get("_type")!="INLINE_KEYBOARD":
+            continue
+        for row in _keyboard_rows(attach):
+            if not isinstance(row,list):
+                continue
+            for b in row:
+                if isinstance(b,dict):
+                    expected=_callback_token(attach,b)
+                    if expected and hmac.compare_digest(expected,token):
+                        return attach.get("callbackId",attach.get("callback_id")),b["payload"]
+    return None
+
+
+def sticker_asset(data):
+    """Recognize native Telegram sticker formats without trusting extensions.
+
+    Convert bounded Lottie JSON to TGS; an invalid/oversized animation is
+    retained as a document. No animation engine or external resource loader.
+    """
+    import gzip
+    import io
+    import json
+    if data[:6] in (b"GIF87a",b"GIF89a"):
+        return data,"sticker.gif","animation"
+    if data[:4]==b"\x1a\x45\xdf\xa3":
+        return data,"sticker.webm","sticker"
+    if data[:4]==b"RIFF" and data[8:12]==b"WEBP":
+        return data,"sticker.webp","sticker"
+    if data[:2]==b"\x1f\x8b" or data.lstrip().startswith(b"{"):
+        compressed=data[:2]==b"\x1f\x8b"
+        try:
+            if compressed:
+                with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+                    raw=stream.read(1_000_001)
+            else:
+                raw=data
+            if len(raw)<=1_000_000:
+                obj=json.loads(raw)
+                if isinstance(obj,dict) and isinstance(obj.get("layers"),list) and all(
+                    k in obj for k in ("v","w","h","fr","ip","op")):
+                    tgs=data if compressed else gzip.compress(raw,mtime=0)
+                    if len(tgs)<=64*1024:
+                        return tgs,"sticker.tgs","sticker"
+        except (OSError,ValueError,TypeError,EOFError,RecursionError):
+            pass
+        return data,("sticker.tgs" if compressed else "sticker.json"),"document"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return data,"sticker.png","document"
+    return data,"sticker.bin","document"
+
+
+def standalone_custom_emoji(text,entities):
+    if not text or not entities or len(entities)!=1:
+        return None
+    e=entities[0]
+    cid=getattr(e,"custom_emoji_id",None)
+    if getattr(e,"type",None)=="custom_emoji" and getattr(e,"offset",None)==0 and \
+       getattr(e,"length",None)==len(text.encode("utf-16-le"))//2 and \
+       isinstance(cid,str) and cid.isdecimal() and len(cid)<=32:
+        return cid
+    return None

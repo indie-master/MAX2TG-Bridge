@@ -562,13 +562,13 @@ class TelegramSender:
         return result
 
     async def send_sticker(self, data: bytes, message_thread_id: int | None = None,
-                           chat_id: str | int | None = None):
+                           chat_id: str | int | None = None, filename: str = "sticker.webp"):
         if self._too_large(data, "sticker"):
             return None
         return await self._retry(
             lambda: self._bot.send_sticker(
                 chat_id=chat_id if chat_id is not None else self._default_chat_id,
-                sticker=InputFile(io.BytesIO(data), filename="sticker.webp"),
+                sticker=InputFile(io.BytesIO(data), filename=filename),
                 message_thread_id=message_thread_id,
             )
         )

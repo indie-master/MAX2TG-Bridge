@@ -237,3 +237,81 @@ async def test_album_is_not_acknowledged_if_one_upload_failed(monkeypatch):
             notify=AsyncMock(),tg_chat_id=-100,tg_message_id=8)
     assert result is False
     c.send_message.assert_not_awaited()
+
+
+def test_lottie_tgs_and_native_video_sticker():
+    from app.message_compat import sticker_asset
+    import gzip,json
+    raw=json.dumps({"v":"5.5","w":512,"h":512,"fr":60,"ip":0,"op":60,"layers":[]}).encode()
+    data,name,kind=sticker_asset(raw)
+    assert (name,kind)==("sticker.tgs","sticker")
+    assert gzip.decompress(data)==raw
+    assert sticker_asset(b"\x1a\x45\xdf\xa3webm")[1:]==("sticker.webm","sticker")
+    assert sticker_asset(b"GIF89a")[1:]==("sticker.gif","animation")
+    assert sticker_asset(b'{"bad":1}')[1:]==("sticker.json","document")
+
+
+def test_keyboard_payloads_resolved_from_live_message_not_from_callback():
+    from app.message_compat import max_keyboard_markup,find_max_callback
+    attach={"_type":"INLINE_KEYBOARD","callbackId":"id","keyboard":{"buttons":[[
+        {"type":"LINK","text":"site","url":"https://example.org"},
+        {"type":"CALLBACK","text":"Action","payload":"server-value","intent":"default"},
+        {"type":"REQUEST_CONTACT","text":"Private"},
+        {"type":"LINK","text":"Unsafe","url":"javascript:alert(1)"}]]}}
+    buttons=max_keyboard_markup(attach).inline_keyboard[0]
+    assert len(buttons)==2 and buttons[0].url=="https://example.org"
+    token=buttons[1].callback_data[3:]
+    assert "server-value" not in token
+    assert find_max_callback([attach],token)==("id","server-value")
+    assert find_max_callback([attach],"0"*32) is None
+    assert len(max_keyboard_markup(attach,interactive=False).inline_keyboard[0])==1
+
+
+@pytest.mark.asyncio
+async def test_keyboard_callback_revalidates_acl_and_topic():
+    from types import SimpleNamespace as NS
+    from app.tg_handler import _on_max_keyboard_callback
+    query=NS(message=NS(chat_id=-100,message_id=77,message_thread_id=2,is_topic_message=True),
+             data="mk:"+"a"*32,answer=AsyncMock())
+    u=NS(callback_query=query,effective_user=NS(id=99,is_bot=False))
+    store=MagicMock()
+    store.chat_for_topic.return_value=42
+    client=MagicMock(max_message_pair=AsyncMock(return_value=(88,7)),
+                     invoke_max_keyboard_button=AsyncMock(return_value=True))
+    ctx=NS(bot_data={"allowed_user_ids":{11,22},"topic_store":store,"max_client":client},
+           bot=NS(send_message=AsyncMock()))
+    await _on_max_keyboard_callback(u,ctx)
+    client.max_message_pair.assert_not_awaited()
+    u.effective_user.id=22
+    await _on_max_keyboard_callback(u,ctx)
+    client.invoke_max_keyboard_button.assert_not_awaited()
+    client.max_message_pair.return_value=(42,7)
+    await _on_max_keyboard_callback(u,ctx)
+    client.invoke_max_keyboard_button.assert_awaited_once_with(42,7,"a"*32)
+
+
+def test_standalone_custom_emoji_detection():
+    from telegram import MessageEntity
+    from app.message_compat import standalone_custom_emoji
+    entity=MessageEntity("custom_emoji",0,2,custom_emoji_id="123456")
+    assert standalone_custom_emoji("😀",[entity])=="123456"
+    assert standalone_custom_emoji("😀 text",[entity]) is None
+
+
+@pytest.mark.asyncio
+async def test_custom_emoji_lookup_and_permanent_text_fallback(monkeypatch):
+    from app import tg_handler
+    from telegram import Sticker
+    from types import SimpleNamespace as NS
+    sticker=Sticker(file_id="file",file_unique_id="unique",width=512,height=512,
+                    is_animated=False,is_video=False,type="custom_emoji",custom_emoji_id="123")
+    bot=NS(get_custom_emoji_stickers=AsyncMock(return_value=[sticker]))
+    download=AsyncMock(return_value=b"not-webp")
+    monkeypatch.setattr(tg_handler,"_download_tg_file_by_id",download)
+    c=MagicMock(upload_file=AsyncMock(return_value=object()))
+    await _upload_media_by_spec(bot,{"kind":"custom_emoji","custom_emoji_id":"123"},c,42,10000)
+    bot.get_custom_emoji_stickers.assert_awaited_once_with(["123"])
+    c.upload_file.assert_awaited_once()
+    bot.get_custom_emoji_stickers.return_value=[]
+    with pytest.raises(tg_handler.TgFileUnavailable):
+        await _upload_media_by_spec(bot,{"kind":"custom_emoji","custom_emoji_id":"123"},c,42,10000)

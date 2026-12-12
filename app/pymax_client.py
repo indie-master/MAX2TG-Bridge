@@ -17,7 +17,7 @@ from yarl import URL
 
 from app.config import Settings
 from app.pymax_auth import build_pymax_client
-from app.message_compat import send_literal_max_message
+from app.message_compat import send_literal_max_message, find_max_callback
 from pymax.exceptions import ApiError, UploadError
 
 log = logging.getLogger(__name__)
@@ -1692,10 +1692,26 @@ class PyMaxClient:
             return None
         return None if pair is None else (int(pair[0]), int(pair[1]))
 
+    async def invoke_max_keyboard_button(self, chat_id, message_id, token):
+        from pymax.types.domain.attachments.keyboards import ButtonType
+        message = await asyncio.wait_for(self._client.get_message(int(chat_id),int(message_id)),
+                                         timeout=USER_LOOKUP_TIMEOUT)
+        if message is None or int(message.id)!=int(message_id) or (
+            message.chat_id is not None and int(message.chat_id)!=int(chat_id)):
+            return False
+        found = find_max_callback([_attachment_to_dict(a) for a in message.attaches],token)
+        if not found:
+            return False
+        callback_id,payload=found
+        response=await asyncio.wait_for(self._client.send_callback(callback_id,ButtonType.CALLBACK,payload),
+                                         timeout=USER_LOOKUP_TIMEOUT)
+        return bool(response.success)
+
     async def fetch_poll(self, chat_id, message_id):
         message = await asyncio.wait_for(self._client.get_message(int(chat_id), int(message_id)),
                                          timeout=USER_LOOKUP_TIMEOUT)
-        if message is None or int(message.id) != int(message_id):
+        if message is None or int(message.id) != int(message_id) or (
+            message.chat_id is not None and int(message.chat_id) != int(chat_id)):
             return None
         polls = [_attachment_to_dict(a) for a in message.attaches
                  if getattr(a, "type", None) == "POLL"]
@@ -2273,7 +2289,7 @@ class PyMaxClient:
         url = data.get("url")
         return url if isinstance(url, str) else None
 
-    async def download_file(self, url: str) -> bytes | None:
+    async def download_file(self, url: str, *, _redirects: int = 0) -> bytes | None:
         if not _is_allowed_download_url(url):
             log.warning("Blocked download from disallowed URL: %s", _redact_url(url)[:120])
             return None
@@ -2292,8 +2308,15 @@ class PyMaxClient:
             async with session.get(
                 request_url,
                 headers=request_headers,
-                timeout=aiohttp.ClientTimeout(total=120),
+                timeout=aiohttp.ClientTimeout(total=120), allow_redirects=False,
             ) as resp:
+                if resp.status in (301,302,303,307,308):
+                    from urllib.parse import urljoin
+                    target=resp.headers.get("Location")
+                    if not target or _redirects>=3:
+                        return None
+                    # Revalidate every redirect before any subsequent request.
+                    return await self.download_file(urljoin(url,target),_redirects=_redirects+1)
                 if resp.status != 200:
                     error_body = (await resp.text(errors="replace"))[:200]
                     log.warning(
