@@ -8,10 +8,10 @@ Linux amd64/arm64, Docker Engine с Compose v2, Git. Используй прив
 
 ## 2. Скачивание и настройки
 
-Для стабильной версии:
+Для установки с готовым стабильным образом скачай актуальную конфигурацию:
 
 ```bash
-git clone --branch v1.0.0 https://github.com/indie-master/MAX2TG-Bridge.git /opt/max2tg
+git clone --branch main https://github.com/indie-master/MAX2TG-Bridge.git /opt/max2tg
 cd /opt/max2tg
 umask 077
 cp .env.example .env
@@ -33,18 +33,18 @@ HEALTH_PORT=8080
 
 Вариант SMS: `MAX_PYMAX_AUTH=sms` и `MAX_PHONE=+7...`; если настроен пароль MAX, укажи его в `.env`. Не меняй режим авторизации уже работающей установки без необходимости.
 
-## 3. Сборка и однократная авторизация
+## 3. Загрузка образа и однократная авторизация
 
 ```bash
-docker compose build max2tg
+docker compose pull max2tg
 docker compose stop max2tg
-docker compose run --rm -it -e MAX_ALLOW_INTERACTIVE_AUTH=1 max2tg
+docker compose run --rm -it --no-deps --pull never -e MAX_ALLOW_INTERACTIVE_AUTH=1 max2tg
 ```
 
 В терминале пройди QR/SMS и, если требуется, 2FA. QR/коды авторизации чувствительны: не пересылай журнал, держи Telegram-группу приватной. Когда MAX подключится и сохранится сессия, останови **интерактивный** экземпляр Ctrl+C. Не запускай второй экземпляр с той же сессией одновременно.
 
 ```bash
-docker compose up -d --no-build --wait --wait-timeout 120
+docker compose up -d --pull never --wait --wait-timeout 120
 docker compose ps
 ```
 
@@ -52,12 +52,20 @@ docker compose ps
 
 Нормальный сервис не инициирует новую авторизацию. Если сессия отсутствует или недействительна, проверь причину и повтори только явную интерактивную авторизацию.
 
-## 4. Готовый образ
+## 4. Выбор версии
 
-После успешной публикации релиза можно использовать `ghcr.io/indie-master/max2tg-bridge:1.0.0` вместо локальной сборки. Образ должен быть доступен в GHCR и иметь нужную архитектуру; при первом выпуске владельцу может потребоваться открыть видимость пакета. Для существующей установки используй инструкцию [UPGRADE.md](UPGRADE.md), а не запускай второй контейнер.
+По умолчанию `MAX2TG_VERSION=latest` в `.env` выбирает последний стабильный образ. Для фиксации версии укажи `MAX2TG_VERSION=1.0.0` (или другой опубликованный тег). Можно также указать точный тег непосредственно в `image:` файла Compose. Проверь выбор командой `docker compose config --images` (без вывода секретов).
+
+Образы amd64/arm64 публикуются в [GHCR](https://github.com/indie-master/MAX2TG-Bridge/pkgs/container/max2tg-bridge). Если pull не проходит, проверь существование тега и публичность пакета. Не запускай второй экземпляр со старой сессией.
+
+## 5. Сборка из исходников (для разработки)
+
+Используй отдельный checkout и не запускай его с production-сессией:
 
 ```bash
-docker pull ghcr.io/indie-master/max2tg-bridge:1.0.0
-docker tag ghcr.io/indie-master/max2tg-bridge:1.0.0 max2tg-bridge:1.0.0
-docker compose up -d --no-build --pull never --wait --wait-timeout 120
+docker build --target runtime -t max2tg-bridge:local .
 ```
+
+Для отдельной тестовой установки замени `image:` на `max2tg-bridge:local` и запускай Compose с `--pull never`. Обычная установка не требует сборки.
+
+[Обновление и переход с локального образа](UPGRADE.md).
