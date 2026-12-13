@@ -70,6 +70,7 @@ Set `MAX2TG_VERSION=latest` for the latest stable image, or `MAX2TG_VERSION=1.0.
 | Command | Purpose |
 | --- | --- |
 | `/help` | Help |
+| `/sync [all/private/groups/channels]` | Preview and confirm up to 100 missing topics (main group only; no history import) |
 | `/list` | Known MAX chats (default Telegram group only) |
 | `/bind <chat_id or URL> [title]` | Bind a MAX chat to a topic |
 | `/add <link, phone or ID>` | Open/join and bind a chat or contact |

@@ -43,6 +43,10 @@ class Settings:
     allow_message_delete: bool = False
     allow_chat_delete: bool = False
     allow_message_edit: bool = False
+    tg_status_chat_id: int | None = None
+    tg_sender_prefix: bool = False
+    tg_compact_header: bool = False
+    tg_sender_profile_links: bool = False
 
 
 def _parse_chat_routes(raw: str | None) -> dict[str, int]:
@@ -147,7 +151,19 @@ def load_settings() -> Settings:
         or f"pymax-{max_pymax_auth}.db"
     )
 
+    status_raw = os.environ.get("TG_STATUS_CHAT_ID", "").strip()
+    try:
+        status_chat_id = int(status_raw) if status_raw else None
+        if status_chat_id == 0:
+            raise ValueError
+    except ValueError:
+        raise SystemExit("TG_STATUS_CHAT_ID must be a non-zero integer")
+
     return Settings(
+        tg_status_chat_id=status_chat_id,
+        tg_sender_prefix=os.environ.get("TG_SENDER_PREFIX", "").lower() in ("1", "true", "yes", "on"),
+        tg_compact_header=os.environ.get("TG_COMPACT_HEADER", "").lower() in ("1", "true", "yes", "on"),
+        tg_sender_profile_links=os.environ.get("TG_SENDER_PROFILE_LINKS", "").lower() in ("1", "true", "yes", "on"),
         tg_bot_token=os.environ["TG_BOT_TOKEN"],
         tg_chat_id=tg_chat_id,
         chat_routes=chat_routes,

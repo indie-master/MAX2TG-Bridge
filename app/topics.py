@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -30,6 +31,7 @@ class TopicStore:
 
     def __init__(self, path: str):
         self._path = path
+        self.creation_lock = asyncio.Lock()
         # str(max_chat_id) → {"tg_chat_id": int, "topic_id": int, "title": str}
         self._chats: dict[str, dict] = {}
         # (tg_chat_id, topic_id) → max_chat_id (original type)

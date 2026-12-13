@@ -124,7 +124,8 @@ async def retry_until_reachable(what: str, action) -> None:
 class TelegramSender:
     def __init__(self, token: str, default_chat_id: str, topic_store: TopicStore,
                  proxy_url: str | None = None, chat_routes: dict[str, int] | None = None,
-                 max_upload_bytes: int | None = None):
+                 max_upload_bytes: int | None = None,
+                 status_chat_id: int | None = None):
         request = HTTPXRequest(
             proxy=proxy_url,
             connect_timeout=TG_CONNECT_TIMEOUT,
@@ -135,9 +136,10 @@ class TelegramSender:
         )
         self._bot = Bot(token=token, request=request)
         self._default_chat_id = str(default_chat_id)
+        self._status_chat_id = status_chat_id
         self._topics = topic_store
         self._chat_routes = {str(k): int(v) for k, v in (chat_routes or {}).items()}
-        self._topic_lock = asyncio.Lock()
+        self._topic_lock = topic_store.creation_lock
         # Ceiling for anything uploaded *to* Telegram (TG_UPLOAD_MB). The
         # Bot API refuses files past its own limit, and a MAX chat can
         # legitimately carry something bigger than Telegram will take —
@@ -210,6 +212,10 @@ class TelegramSender:
         bot-wide notices like MAX connection loss/recovery, since with
         multi-group routing a person watching only a non-default group
         would otherwise never see them."""
+        if self._status_chat_id is not None:
+            if await self.send(text, chat_id=self._status_chat_id) is None:
+                log.warning("Status notification was not delivered to configured chat")
+            return
         for chat_id in self.all_known_chat_ids():
             await self.send(text, chat_id=chat_id)
 
