@@ -1,0 +1,23 @@
+name: Upstream animation regression
+on:
+  push:
+    branches: [ci/upstream-miharoot-animation]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install target dependencies
+        run: |
+          python -m pip install -r requirements.txt pytest pytest-asyncio pytest-timeout
+          python -m pip check
+      - name: Run animation and existing regression tests
+        run: |
+          python -m compileall -q app tests/test_animated_photo.py
+          timeout -k 5s 120s python -c "import os,sys,pytest; rc=pytest.main(['-q','--timeout=45','tests/test_animated_photo.py','tests/test_max_listener.py','tests/test_tg_sender.py']); sys.stdout.flush(); sys.stderr.flush(); os._exit(int(rc))"
