@@ -1,0 +1,28 @@
+name: Bridge compatibility CI
+on:
+  push:
+    branches: ['feature/indie2-message-compat']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    name: Offline regression (${{ matrix.arch }})
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash -n scripts/upgrade.sh
+      - run: docker build --progress=plain --target test -t max2tg-compat-test .
+      - run: docker build --progress=plain --target runtime -t max2tg-compat-runtime .
+      - run: docker run --rm --network none max2tg-compat-runtime python -m pip check

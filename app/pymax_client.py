@@ -17,6 +17,7 @@ from yarl import URL
 
 from app.config import Settings
 from app.pymax_auth import build_pymax_client
+from app.message_compat import send_literal_max_message, find_max_callback
 from pymax.exceptions import ApiError, UploadError
 
 log = logging.getLogger(__name__)
@@ -160,6 +161,17 @@ def _patch_voice_ready_resolution() -> None:
     mapping.EVENT_MAP[Opcode.NOTIF_ATTACH] = _fixed_resolve_attach
     _PATCHED_VOICE_READY_RESOLUTION = True
     log.debug("Patched pymax attach-ready event resolution for voice messages")
+
+
+def _enable_own_reaction_notifications() -> None:
+    """Keep both server reaction event types; native MAX actions are not echoes."""
+    from pymax.dispatch import mapping
+    from pymax.dispatch.resolvers import resolve_reaction_update
+    from pymax.protocol import Opcode
+
+    own = getattr(Opcode, "NOTIF_MSG_YOU_REACTED", None)
+    if own is not None:
+        mapping.EVENT_MAP[own] = resolve_reaction_update
 
 
 _PATCHED_ATTACHMENT_WAIT_TIMEOUT = False
@@ -446,10 +458,40 @@ _PERMANENT_SEND_ERRORS = frozenset({
     "error.user.restricted.send",
 })
 
+# Codes MAX uses for more than one thing, final only with a given message.
+# chat.control + "Bot has restriction to input" is a service account
+# (security notices and the like) that takes no messages at all; the same
+# code may cover restrictions that do get lifted, so the code alone stays
+# retryable.
+_PERMANENT_SEND_ERROR_MESSAGES = frozenset({
+    ("chat.control", "bot has restriction to input"),
+})
+
 
 def _permanent_send_error(exc: Exception) -> bool:
     """True if MAX refused this message for good (see _PERMANENT_SEND_ERRORS)."""
-    return isinstance(exc, ApiError) and str(getattr(exc, "error", "") or "") in _PERMANENT_SEND_ERRORS
+    if not isinstance(exc, ApiError):
+        return False
+    code = str(getattr(exc, "error", "") or "")
+    if code in _PERMANENT_SEND_ERRORS:
+        return True
+    message = str(getattr(exc, "message", "") or "").strip().lower()
+    return (code, message) in _PERMANENT_SEND_ERROR_MESSAGES
+
+
+def _profile_restricted(exc: Exception) -> bool:
+    """MAX has limited what this account may do ("Возможности профиля
+    ограничены") — a refusal of the account, not of one request."""
+    if not isinstance(exc, ApiError):
+        return False
+    code = str(getattr(exc, "error", "") or "")
+    # error.user.blocked.add.contact is what MAX answered adding a contact
+    # on a restricted account; error.user.restricted.send, starting a dialog.
+    if code == "error.user.blocked.add.contact" or code.startswith("error.user.restricted"):
+        return True
+    text = " ".join(str(getattr(exc, attr, "") or "")
+                    for attr in ("localized_message", "title", "message"))
+    return "возможности профиля ограничены" in text.lower()
 
 
 class VoiceRejectedByMax(UploadError):
@@ -565,7 +607,14 @@ async def _upload_voice_without_mangled_user_agent(self, voice):
                 timeout=timeout, proxy=self.app.config.proxy
             ) as session:
                 async with session.post(
-                    url=upload_info.url, headers=headers, data=data
+                    url=upload_info.url, headers=headers, data=data,
+                    # pymax 2.5+ verifies MAX's upload hosts against its own
+                    # context: the system CAs plus the Russian Trusted Root
+                    # CA it ships, which those hosts' certificates may chain
+                    # to. It is a local object passed to this one request —
+                    # nothing global changes. None (older pymax) keeps
+                    # aiohttp's default verification.
+                    ssl=getattr(self, "ssl_ctx", None),
                 ) as resp:
                     # MAX reports upload errors with an HTTP 200, so the
                     # body is the only place such a failure surfaces.
@@ -737,7 +786,8 @@ async def _upload_photo_without_photo_ids_in_url(self, photo, profile: bool = Fa
     try:
         async with (
             aiohttp.ClientSession(proxy=self.app.config.proxy) as session,
-            session.post(url=url, data=form) as response,
+            session.post(url=url, data=form,
+                         ssl=getattr(self, "ssl_ctx", None)) as response,
         ):
             if response.status != HTTPStatus.OK:
                 logger.error("Photo upload failed with status %s", response.status)
@@ -770,10 +820,30 @@ async def _upload_photo_without_photo_ids_in_url(self, photo, profile: bool = Fa
     return AttachPhotoPayload(photo_token=token)
 
 
+def _pymax_version() -> tuple[int, ...]:
+    """Installed maxapi-python version as numbers; (0,) if unknown."""
+    try:
+        from importlib.metadata import version
+
+        return tuple(int(part) for part in version("maxapi-python").split(".")[:3])
+    except Exception:
+        return (0,)
+
+
 def _patch_photo_upload_id_lookup() -> None:
-    """Idempotent — safe to call multiple times."""
+    """Idempotent — safe to call multiple times.
+
+    Only for pymax < 2.5.0: 2.5.0 fixed the same bug upstream (and reads
+    the newer ``photos`` parameter too), so replacing its upload_photo
+    would put the older, worse copy back.
+    """
     global _PATCHED_PHOTO_UPLOAD_ID
     if _PATCHED_PHOTO_UPLOAD_ID:
+        return
+    if _pymax_version() >= (2, 5, 0):
+        _PATCHED_PHOTO_UPLOAD_ID = True
+        log.debug("pymax %s handles photo upload URLs without photoIds; not patching",
+                  ".".join(map(str, _pymax_version())))
         return
     from pymax.api.uploads.service import UploadService
 
@@ -789,7 +859,15 @@ def _patch_voice_upload_user_agent() -> None:
         return
     from pymax.api.uploads.service import UploadService
 
-    UploadService.upload_voice = _upload_voice_without_mangled_user_agent
+    original_upload_voice = UploadService.upload_voice
+
+    async def upload_voice(service, voice):
+        if getattr(voice, "_indie_native_protocol", False) is True:
+            log.info("Voice upload: using original PyMax 2.5.0 protocol")
+            return await original_upload_voice(service, voice)
+        return await _upload_voice_without_mangled_user_agent(service, voice)
+
+    UploadService.upload_voice = upload_voice
     _PATCHED_VOICE_UPLOAD_USER_AGENT = True
     log.debug("Patched pymax voice upload to stop mangling the User-Agent header")
 
@@ -797,7 +875,10 @@ _USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chro
 _BROWSER_HEADERS = {"User-Agent": _USER_AGENT, "Accept-Encoding": "gzip, deflate"}
 _HTTP_HEADERS = {**_BROWSER_HEADERS, "Origin": "https://web.max.ru", "Referer": "https://web.max.ru/", "Accept": "*/*"}
 _ALLOWED_DOWNLOAD_HOSTS = frozenset({"i.oneme.ru", "oneme.ru", "web.max.ru", "max.ru"})
-_ALLOWED_DOWNLOAD_SUFFIXES = (".oneme.ru", ".max.ru", ".okcdn.ru")
+# Where MAX serves attachments from. vkuser.net is VK's media CDN (MAX is a
+# VK product): seen live handing out a forwarded video, which the bridge
+# then refused to fetch and the video never reached Telegram.
+_ALLOWED_DOWNLOAD_SUFFIXES = (".oneme.ru", ".max.ru", ".okcdn.ru", ".vkuser.net")
 
 
 def _is_allowed_download_url(url: str) -> bool:
@@ -923,6 +1004,8 @@ class MaxReactionEvent:
     message_id: str = ""
     counters: list = field(default_factory=list)   # [{"reaction": "👍", "count": 2}, ...]
     total_count: int = 0
+    # Ours among the counters, if any — it is counted there like anyone's.
+    your_reaction: str | None = None
 
 
 def _plain(value: Any) -> Any:
@@ -1101,6 +1184,7 @@ class PyMaxClient:
         _patch_attachment_wait_timeout()
         _patch_voice_upload_user_agent()
         _patch_photo_upload_id_lookup()
+        _enable_own_reaction_notifications()
         self.settings = settings
         self.max_download_bytes = settings.max_download_mb * 1024 * 1024
         self.chat_ids: list[int] = []
@@ -1121,6 +1205,11 @@ class PyMaxClient:
         self._on_disconnect_cb = None
         self._on_read_cb = None
         self._on_reaction_cb = None
+        self._on_edit_cb = None
+        self._on_delete_cb = None
+        # MAX messages this bridge is deleting itself (/rm): MAX reports the
+        # deletion back, and that echo must not be announced in the topic.
+        self._deleting: set[tuple[str, str]] = set()
         self._outbound_cids: OrderedDict[tuple[Any, str], float] = OrderedDict()
         self.resolver = None
         self.last_message_ids: dict[Any, str] = {}
@@ -1130,6 +1219,10 @@ class PyMaxClient:
         # max_listener), so a read marker arriving after a restart still
         # has something to mark.
         self.last_tg_message: dict[Any, tuple[Any, int]] = {}
+        # User ids in the account's MAX contacts, from the full list MAX
+        # sends at login (stored in the outbox database); None until it is
+        # known. Kept current by add_contact.
+        self.contact_ids: set[int] | None = None
 
         self._wire_events()
 
@@ -1160,6 +1253,23 @@ class PyMaxClient:
     def on_read(self, func):
         self._on_read_cb = func
         return func
+
+    def on_edit(self, func):
+        self._on_edit_cb = func
+        return func
+
+    def on_delete(self, func):
+        self._on_delete_cb = func
+        return func
+
+    def is_own_deletion(self, chat_id, message_id) -> bool:
+        """Whether this deletion is the echo of one the bridge made (/rm)."""
+        return (str(chat_id), str(message_id)) in self._deleting
+
+    def _bridged_chat(self, chat_id) -> bool:
+        if self.chat_ids and chat_id not in self.chat_ids:
+            return False
+        return not (self.ignore_chat_ids and chat_id in self.ignore_chat_ids)
 
     def on_reaction(self, func):
         self._on_reaction_cb = func
@@ -1211,8 +1321,9 @@ class PyMaxClient:
         async def _handle_start(pymax_client):
             self._my_id = self._extract_my_id(pymax_client)
             self._is_connected = True
-            await self._fetch_all_chats(pymax_client)
+            chats_complete, _ = await self._fetch_all_chats(pymax_client)
             snapshot = self._build_snapshot(pymax_client)
+            snapshot["chats_complete"] = chats_complete
             await self._add_configured_chats(snapshot)
             if self._on_ready_cb:
                 await self._on_ready_cb(snapshot)
@@ -1230,6 +1341,28 @@ class PyMaxClient:
                 return
             if self._on_message_cb:
                 await self._on_message_cb(bridge_message)
+
+        @self._client.on_message_edit()
+        async def _handle_message_edit(message, pymax_client):
+            bridge_message = _message_from_pymax(message, self._my_id)
+            if bridge_message is None or not self._bridged_chat(bridge_message.chat_id):
+                return
+            if self._on_edit_cb:
+                await self._on_edit_cb(bridge_message)
+
+        @self._client.on_message_delete()
+        async def _handle_message_delete(event, pymax_client):
+            # Two shapes reach this: MAX's delete notice (message_ids) and a
+            # message whose status turned REMOVED (its own id).
+            chat_id = getattr(event, "chat_id", None)
+            ids = getattr(event, "message_ids", None)
+            if ids is None:
+                ids = [getattr(event, "id", None)]
+            ids = [str(i) for i in ids if i is not None]
+            if chat_id is None or not ids or not self._bridged_chat(chat_id):
+                return
+            if self._on_delete_cb:
+                await self._on_delete_cb(chat_id, ids)
 
         @self._client.on_disconnect()
         async def _handle_disconnect(exc, reconnect, delay):
@@ -1271,10 +1404,16 @@ class PyMaxClient:
                         for c in counters
                     ],
                     total_count=getattr(event, "total_count", 0),
+                    your_reaction=getattr(event, "your_reaction", None),
                 ))
 
     async def run(self):
-        await self._client.start()
+        # PyMax 2.5 handles transport reconnects and propagates invalid-token
+        # errors with relogin=False. Never delete or replace the saved session.
+        try:
+            await self._client.start()
+        finally:
+            self._is_connected = False
 
     async def close(self) -> None:
         close = getattr(self._client, "close", None)
@@ -1329,6 +1468,7 @@ class PyMaxClient:
         text: str = "",
         elements=None,
         attaches=None,
+        reply_to=None,
     ) -> dict:
         # A voice/video attachment can raise UploadError("Timed out
         # waiting for video processing ...") — MAX's own "attachment
@@ -1339,12 +1479,20 @@ class PyMaxClient:
         last_exc: Exception | None = None
         for attempt in range(1, _ATTACHMENT_READY_MAX_ATTEMPTS + 1):
             try:
-                message = await self._client.send_message(
-                    int(chat_id),
-                    text=text or None,
-                    attachments=attaches or None,
-                    notify=True,
-                )
+                extra = {"reply_to": int(reply_to)} if reply_to else {}
+                # The public PyMax method parses Markdown and ignores the
+                # bridge's explicit Telegram entities. Preserve the literal
+                # text and entities at the pinned 2.5.0 API boundary.
+                from pymax.api.messages.service import MessageService
+                service = getattr(getattr(getattr(self._client, "_app", None), "api", None), "messages", None)
+                if text and elements is not None and isinstance(service, MessageService):
+                    message = await send_literal_max_message(service, chat_id, text, elements,
+                                                             attaches or None, reply_to)
+                else:
+                    message = await self._client.send_message(
+                        int(chat_id), text=text or None, attachments=attaches or None,
+                        notify=True, **extra,
+                    )
             except VoiceRejectedByMax as exc:
                 # Not a timing problem — re-uploading the same rejected
                 # recording would fail identically every time, so mark it
@@ -1398,13 +1546,15 @@ class PyMaxClient:
         await self._remember_sent_message(chat_id, getattr(message, "id", None))
         return _model_dict(message) or {"ok": True}
 
-    async def remember_tg_anchor(self, max_chat_id, tg_chat_id, tg_message_id) -> None:
+    async def remember_tg_anchor(self, max_chat_id, tg_chat_id, tg_message_id,
+                                 max_message_id=None) -> None:
         """Record the Telegram message a later MAX read marker reacts to.
 
         Both directions call this — a MAX message forwarded into the topic
         (app/max_listener.py) and a reply sent from it (app/tg_handler.py)
         — so the read receipt lands on whatever was said last, not on the
-        last thing the other side happened to send.
+        last thing the other side happened to send. With ``max_message_id``
+        the pair is also kept for replies (see max_reply_target).
         """
         if tg_message_id is None or tg_chat_id is None:
             return
@@ -1412,6 +1562,13 @@ class PyMaxClient:
         box = getattr(self, "outbox", None)
         if box is None:
             return
+        if max_message_id is not None:
+            try:
+                await box.map_message(tg_chat_id, tg_message_id, max_chat_id, max_message_id)
+            except Exception:
+                # Costs only a reply going out without its target.
+                log.exception("Could not record Telegram message %s as MAX message %s",
+                              tg_message_id, max_message_id)
         try:
             await box.set_last_tg_message(max_chat_id, tg_chat_id, tg_message_id)
         except Exception:
@@ -1421,6 +1578,239 @@ class PyMaxClient:
                 "Could not persist the read-receipt anchor for MAX chat %s (Telegram "
                 "message %s in %s)", max_chat_id, tg_message_id, tg_chat_id,
             )
+
+    async def max_reply_target(self, max_chat_id, tg_chat_id, tg_message_id) -> int | None:
+        """The MAX message id a reply to this Telegram message answers, or
+        None when the bridge never paired it with one (older than the
+        pairing, or not from this chat)."""
+        box = getattr(self, "outbox", None)
+        if box is None or tg_message_id is None:
+            return None
+        try:
+            found = await box.max_message_for(tg_chat_id, tg_message_id, max_chat_id)
+            return int(found) if found is not None else None
+        except Exception:
+            log.exception("Could not look up the MAX message for Telegram message %s",
+                          tg_message_id)
+            return None
+
+    async def edit_message(self, chat_id, message_id, text: str) -> tuple[bool, str]:
+        """Replace the text of one of our MAX messages.
+
+        Returns (True, "") or (False, why) — the why worded for the topic.
+        """
+        try:
+            await asyncio.wait_for(
+                self._client.edit_message(int(chat_id), int(message_id), text=text),
+                timeout=USER_LOOKUP_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            log.warning("MAX did not answer editing message %s in chat %s in %ss",
+                        message_id, chat_id, USER_LOOKUP_TIMEOUT)
+            return False, "MAX не ответил"
+        except Exception as exc:
+            log.warning("MAX refused editing message %s in chat %s: %s",
+                        message_id, chat_id, exc)
+            return False, getattr(exc, "localized_message", None) or str(exc)
+        log.info("Edited MAX message %s in chat %s", message_id, chat_id)
+        return True, ""
+
+    async def delete_message(self, chat_id, message_id) -> tuple[bool, bool, str]:
+        """Delete one MAX message; returns (ok, for_everyone, why-not).
+
+        Only a message the bridge itself sent goes for everyone — the
+        outbox keeps those ids (sent_by_bridge). Anything else, someone
+        else's message above all, is deleted for this account alone: the
+        bridge does not unsend other people's words.
+        """
+        box = getattr(self, "outbox", None)
+        deleting = getattr(self, "_deleting", None)
+        if deleting is not None:
+            deleting.add((str(chat_id), str(message_id)))
+        for_everyone = False
+        if box is not None:
+            try:
+                for_everyone = await box.was_sent_by_bridge(chat_id, message_id)
+            except Exception:
+                log.exception("Could not check whether MAX message %s is the bridge's",
+                              message_id)
+        try:
+            confirmed = await asyncio.wait_for(
+                self._client.delete_message(int(chat_id), [int(message_id)],
+                                            for_me=not for_everyone),
+                timeout=USER_LOOKUP_TIMEOUT,
+            )
+            if confirmed is not True:
+                if deleting is not None:
+                    deleting.discard((str(chat_id),str(message_id)))
+                return False, for_everyone, "MAX не подтвердил удаление"
+        except asyncio.TimeoutError:
+            if deleting is not None:
+                deleting.discard((str(chat_id),str(message_id)))
+            log.warning("MAX did not answer deleting message %s in chat %s in %ss",
+                        message_id, chat_id, USER_LOOKUP_TIMEOUT)
+            return False, for_everyone, "MAX не ответил"
+        except Exception as exc:
+            if deleting is not None:
+                deleting.discard((str(chat_id),str(message_id)))
+            log.warning("MAX refused deleting message %s in chat %s: %s",
+                        message_id, chat_id, exc)
+            return False, for_everyone, getattr(exc, "localized_message", None) or str(exc)
+        log.info("Deleted MAX message %s in chat %s (%s)", message_id, chat_id,
+                 "for everyone" if for_everyone else "for us only")
+        if box is not None:
+            try:
+                await box.forget_message(chat_id, message_id)
+            except Exception:
+                log.exception("Could not forget the pairs of MAX message %s", message_id)
+        return True, for_everyone, ""
+
+    async def tg_messages_for(self, max_chat_id, max_message_id, tg_chat_id) -> list[int]:
+        """Every Telegram message a MAX message went out as."""
+        box = getattr(self, "outbox", None)
+        if box is None:
+            return []
+        try:
+            return await box.tg_messages_for(max_chat_id, max_message_id, tg_chat_id)
+        except Exception:
+            log.exception("Could not look up the Telegram copies of MAX message %s",
+                          max_message_id)
+            return []
+
+    async def max_message_pair(self, tg_chat_id, tg_message_id) -> tuple[int, int] | None:
+        """``(max_chat_id, max_message_id)`` a Telegram message stands for."""
+        box = getattr(self, "outbox", None)
+        if box is None or tg_message_id is None:
+            return None
+        try:
+            pair = await box.max_pair_for(tg_chat_id, tg_message_id)
+        except Exception:
+            log.exception("Could not look up the MAX message for Telegram message %s",
+                          tg_message_id)
+            return None
+        return None if pair is None else (int(pair[0]), int(pair[1]))
+
+    async def invoke_max_keyboard_button(self, chat_id, message_id, token):
+        from pymax.types.domain.attachments.keyboards import ButtonType
+        message = await asyncio.wait_for(self._client.get_message(int(chat_id),int(message_id)),
+                                         timeout=USER_LOOKUP_TIMEOUT)
+        if message is None or int(message.id)!=int(message_id) or (
+            message.chat_id is not None and int(message.chat_id)!=int(chat_id)):
+            return False
+        found = find_max_callback([_attachment_to_dict(a) for a in message.attaches],token)
+        if not found:
+            return False
+        callback_id,payload=found
+        response=await asyncio.wait_for(self._client.send_callback(callback_id,ButtonType.CALLBACK,payload),
+                                         timeout=USER_LOOKUP_TIMEOUT)
+        return bool(response.success)
+
+    async def fetch_poll(self, chat_id, message_id):
+        message = await asyncio.wait_for(self._client.get_message(int(chat_id), int(message_id)),
+                                         timeout=USER_LOOKUP_TIMEOUT)
+        if message is None or int(message.id) != int(message_id) or (
+            message.chat_id is not None and int(message.chat_id) != int(chat_id)):
+            return None
+        polls = [_attachment_to_dict(a) for a in message.attaches
+                 if getattr(a, "type", None) == "POLL"]
+        return polls[0] if len(polls) == 1 else None
+
+    async def fetch_poll_updates(self, chat_id, message_id):
+        """Read the current poll state, not the MSG_GET message snapshot.
+
+        PyMax 2.5.0 exposes the GET_POLL_UPDATES opcode but no convenience
+        method. The read-only request follows the MAX poll protocol.
+        """
+        from pymax.protocol import Opcode
+        base = await self.fetch_poll(chat_id, message_id)
+        if base is None:
+            return None
+        poll_id = base.get("pollId", base.get("poll_id"))
+        if type(poll_id) is not int:
+            return None
+        frame = await asyncio.wait_for(self._client._app.invoke(
+            Opcode.GET_POLL_UPDATES, {"chatId": int(chat_id),
+                "polls": [{"messageId": int(message_id), "pollId": poll_id}]}),
+            timeout=USER_LOOKUP_TIMEOUT)
+        payload = frame.payload
+        rows = payload.get("polls") if isinstance(payload, dict) else None
+        if not isinstance(rows, list):
+            log.warning("MAX poll updates: unexpected response structure")
+            return None
+        matching = [p for p in rows if isinstance(p, dict) and
+                    str(p.get("pollId", p.get("poll_id"))) == str(poll_id)]
+        if len(matching) != 1:
+            return None
+        update = matching[0]
+        state = update.get("state")
+        if not isinstance(state, dict) or type(state.get("total")) is not int or state["total"] < 0:
+            return None
+        result = {**base, **update, "state": state}
+        # Never relax an anonymity flag in a partial refresh response.
+        from app.message_compat import poll_flags
+        result["settings"] = poll_flags(result) | (poll_flags(base) & 1)
+        if result["settings"] & 1:
+            # Drop identity fields before returning data to the monitor.
+            result["state"] = {"total": state["total"],
+                "result": [{"answerId": r.get("answerId", r.get("answer_id")),
+                            "voteCount": r.get("voteCount", r.get("vote_count"))}
+                           for r in state["result"] if isinstance(r,dict)]
+                          if isinstance(state.get("result"), list) else None}
+        return result
+
+    async def vote_on_poll(self, chat_id, message_id, poll, answer_ids):
+        poll_id = poll.get("pollId", poll.get("poll_id"))
+        if type(poll_id) is not int:
+            return None
+        state = await asyncio.wait_for(self._client.vote_poll(
+            int(chat_id), int(message_id), poll_id, answer_ids), timeout=USER_LOOKUP_TIMEOUT)
+        return {**poll, "state": _model_dict(state)} if state is not None else None
+
+    async def set_reaction(self, chat_id, message_id, emoji: str | None) -> bool:
+        """Put our reaction on a MAX message, or take it off with None.
+
+        MAX keeps one reaction per person, so a new one replaces the old.
+        """
+        try:
+            if emoji:
+                call = self._client.add_reaction(int(chat_id), int(message_id), emoji)
+            else:
+                call = self._client.remove_reaction(int(chat_id), int(message_id))
+            result = await asyncio.wait_for(call, timeout=USER_LOOKUP_TIMEOUT)
+            # A successful transport call alone does not prove that MAX
+            # applied the reaction. The pinned API returns None when the
+            # response contains no reactionInfo. Read it back in that case.
+            if result is None:
+                values = await asyncio.wait_for(
+                    self._client.get_reactions(int(chat_id), [int(message_id)]),
+                    timeout=USER_LOOKUP_TIMEOUT)
+                result = (values or {}).get(str(message_id))
+            actual = getattr(result, "your_reaction", None)
+            def normalize(value):
+                return value.replace("\ufe0f", "") if isinstance(value, str) else None
+            if result is None or normalize(actual) != normalize(emoji):
+                log.warning("MAX reaction not confirmed on message %s in chat %s",
+                            message_id, chat_id)
+                return False
+        except Exception as exc:
+            log.warning("MAX refused reaction %r on message %s in chat %s: %s",
+                        emoji, message_id, chat_id, exc)
+            return False
+        log.info("Reaction %r set on MAX message %s in chat %s",
+                 emoji, message_id, chat_id)
+        return True
+
+    async def tg_reply_target(self, max_chat_id, max_message_id, tg_chat_id) -> int | None:
+        """The Telegram message a MAX reply's original was forwarded as."""
+        box = getattr(self, "outbox", None)
+        if box is None or max_message_id is None:
+            return None
+        try:
+            return await box.tg_message_for(max_chat_id, max_message_id, tg_chat_id)
+        except Exception:
+            log.exception("Could not look up the Telegram message for MAX message %s",
+                          max_message_id)
+            return None
 
     async def _remember_sent_message(self, chat_id, message_id) -> None:
         box = getattr(self, "outbox", None)
@@ -1523,9 +1913,18 @@ class PyMaxClient:
         mimetype: str = "audio/ogg",
         duration: int | None = None,
         timeout: float = 60.0,
+        native_protocol: bool = False,
     ):
         from pymax import Voice
 
+        if native_protocol:
+            converted = await _transcode_audio(data, ["-vn","-c:a","libopus","-b:a","32k",
+                "-ar","48000","-ac","1","-frame_duration","20","-f","ogg"])
+            if not converted or not converted.startswith(b"OggS"):
+                return None
+            voice = Voice(raw=converted, name=filename, duration=duration)
+            voice._indie_native_protocol = True
+            return voice
         return Voice(raw=data, name=filename, duration=duration)
 
     async def open_by_link(self, link: str) -> dict:
@@ -1765,6 +2164,54 @@ class PyMaxClient:
             chat["title"] = title
         return {"chatId": chat_id, "chat": chat}
 
+    async def add_contact(self, user_id: int) -> dict:
+        """Add a MAX user to this account's contacts.
+
+        The same request MAX's own "add to contacts" button makes
+        (CONTACT_UPDATE, action ADD, exposed by pymax as add_contact). It
+        carries no name — MAX files the person under their own profile
+        name. Bounded like every other lookup here, and a refusal comes
+        back as ``_max_error`` rather than an exception, so callers can
+        word it for the topic.
+        """
+        try:
+            user = await asyncio.wait_for(
+                self._client.add_contact(int(user_id)), timeout=USER_LOOKUP_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            log.warning("MAX did not answer adding user %s to contacts in %ss",
+                        user_id, USER_LOOKUP_TIMEOUT)
+            return {"_max_error": {"message": "MAX не ответил на добавление в контакты"}}
+        except Exception as exc:
+            log.warning("PyMax add_contact failed for %s: %s", user_id, exc)
+            if _profile_restricted(exc) and not getattr(self, "contacts_restricted", False):
+                # Asking again for the next person can only get the same
+                # answer, so automatic adding stops until a restart.
+                self.contacts_restricted = True
+                log.warning("MAX restricts this profile from adding contacts — "
+                            "automatic adding is off until the bridge restarts")
+            return {"_max_error": {
+                "message": str(exc),
+                "localizedMessage": getattr(exc, "localized_message", None),
+            }}
+
+        contact = _user_to_dict(user) if user is not None else {}
+        name = None
+        if contact and self.resolver is not None:
+            name = self.resolver._extract_name_from_contact(contact)
+            if name:
+                self.resolver.users[int(user_id)] = name
+        log.info("Added MAX user %s to contacts", user_id)
+        if getattr(self, "contact_ids", None) is not None:
+            self.contact_ids.add(int(user_id))
+        outbox = getattr(self, "outbox", None)
+        if outbox is not None:
+            try:
+                await outbox.add_max_contact(int(user_id), name or None, contact)
+            except Exception:
+                log.exception("Could not store MAX contact %s", user_id)
+        return {"contact": contact}
+
     def _known_chat_by_link(self, link: str) -> dict | None:
         """A chat from our own list whose invite link is this one.
 
@@ -1907,13 +2354,18 @@ class PyMaxClient:
         url = data.get("url")
         return url if isinstance(url, str) else None
 
-    async def download_file(self, url: str) -> bytes | None:
+    async def download_file(self, url: str, *, _redirects: int = 0) -> bytes | None:
         if not _is_allowed_download_url(url):
             log.warning("Blocked download from disallowed URL: %s", _redact_url(url)[:120])
             return None
 
         host = (urlsplit(url).hostname or "").lower().rstrip(".")
         is_okcdn = host == "okcdn.ru" or host.endswith(".okcdn.ru")
+        # Signed media URLs must retain their exact escaping. Use the same
+        # verified TLS context as the pinned PyMax upload service, only for
+        # existing allowlisted media hosts; never disable TLS verification.
+        uploads = getattr(getattr(getattr(self._client, "_app", None), "api", None), "uploads", None)
+        ssl_context = getattr(uploads, "ssl_ctx", None)
         if is_okcdn:
             session = aiohttp.ClientSession(headers={"User-Agent": _USER_AGENT})
             request_headers = {}
@@ -1921,13 +2373,23 @@ class PyMaxClient:
         else:
             session = aiohttp.ClientSession(headers=_BROWSER_HEADERS)
             request_headers = _HTTP_HEADERS
-            request_url = url
+            request_url = URL(url, encoded=True)
         try:
             async with session.get(
                 request_url,
                 headers=request_headers,
-                timeout=aiohttp.ClientTimeout(total=120),
+                timeout=aiohttp.ClientTimeout(total=120), allow_redirects=False,
+                ssl=ssl_context,
             ) as resp:
+                if resp.status in (301,302,303,307,308):
+                    from urllib.parse import urljoin
+                    target=resp.headers.get("Location")
+                    if not target or _redirects>=3:
+                        return None
+                    # Revalidate every redirect before any subsequent request.
+                    # Release the response before opening the next connection.
+                    resp.release()
+                    return await self.download_file(urljoin(url,target),_redirects=_redirects+1)
                 if resp.status != 200:
                     error_body = (await resp.text(errors="replace"))[:200]
                     log.warning(

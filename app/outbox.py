@@ -41,6 +41,9 @@ TG_TO_MAX_MEDIA = "tg_to_max_media"
 # How long a bridge-sent MAX message id is worth keeping: long enough to
 # outlive any catch-up window, short enough that the table stays small.
 SENT_BY_BRIDGE_TTL_SEC = 7 * 24 * 60 * 60
+# How long a MAX ↔ Telegram message pair stays answerable: a reply to
+# something older than this goes out as a plain message.
+MESSAGE_MAP_TTL_SEC = 90 * 24 * 60 * 60
 
 
 class PermanentDeliveryFailure(Exception):
@@ -213,6 +216,51 @@ class Outbox:
                     )
                     """
                 )
+                # The account's MAX chats and contacts as MAX listed them
+                # at the last login (a full sync, see app/pymax_auth.py).
+                # The contacts are what says whether someone writing in
+                # is already one — MAX tells nothing of it per message.
+                await conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS max_chats (
+                        chat_id    TEXT PRIMARY KEY,
+                        type       TEXT,
+                        title      TEXT,
+                        data       TEXT NOT NULL,
+                        updated_at REAL NOT NULL
+                    )
+                    """
+                )
+                # Which Telegram message is which MAX message, both
+                # directions — what turns a reply on one side into a reply
+                # to the right message on the other.
+                await conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS message_map (
+                        tg_chat_id     TEXT NOT NULL,
+                        tg_message_id  INTEGER NOT NULL,
+                        max_chat_id    TEXT NOT NULL,
+                        max_message_id TEXT NOT NULL,
+                        created_at     REAL NOT NULL,
+                        PRIMARY KEY (tg_chat_id, tg_message_id)
+                    )
+                    """
+                )
+                await conn.execute(
+                    "CREATE INDEX IF NOT EXISTS message_map_by_max "
+                    "ON message_map (max_chat_id, max_message_id)"
+                )
+                await conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS max_contacts (
+                        user_id    TEXT PRIMARY KEY,
+                        name       TEXT,
+                        status     TEXT,
+                        data       TEXT NOT NULL,
+                        updated_at REAL NOT NULL
+                    )
+                    """
+                )
                 await conn.commit()
                 self._conn = conn
         return self._conn
@@ -256,6 +304,255 @@ class Outbox:
         ) as cur:
             rows = await cur.fetchall()
         return {str(chat_id): str(last_id) for chat_id, last_id in rows}
+
+    async def map_message(self, tg_chat_id: Any, tg_message_id: Any,
+                          max_chat_id: Any, max_message_id: Any) -> None:
+        """Remember that this Telegram message and this MAX message are
+        the same message."""
+        if None in (tg_chat_id, tg_message_id, max_chat_id, max_message_id):
+            return
+        now = time.time()
+        conn = await self._get_conn()
+        await conn.execute(
+            "INSERT OR REPLACE INTO message_map (tg_chat_id, tg_message_id, "
+            "max_chat_id, max_message_id, created_at) VALUES (?, ?, ?, ?, ?)",
+            (str(tg_chat_id), int(tg_message_id), str(max_chat_id),
+             str(max_message_id), now),
+        )
+        await conn.execute("DELETE FROM message_map WHERE created_at < ?",
+                           (now - MESSAGE_MAP_TTL_SEC,))
+        await conn.commit()
+
+    async def max_message_for(self, tg_chat_id: Any, tg_message_id: Any,
+                              max_chat_id: Any) -> str | None:
+        """The MAX message a Telegram message stands for — only within
+        that MAX chat, so a stray pair can't aim a reply elsewhere."""
+        conn = await self._get_conn()
+        async with conn.execute(
+            "SELECT max_message_id FROM message_map WHERE tg_chat_id = ? "
+            "AND tg_message_id = ? AND max_chat_id = ?",
+            (str(tg_chat_id), int(tg_message_id), str(max_chat_id)),
+        ) as cur:
+            row = await cur.fetchone()
+        return None if row is None else str(row[0])
+
+    async def max_pair_for(self, tg_chat_id: Any,
+                           tg_message_id: Any) -> tuple[str, str] | None:
+        """``(max_chat_id, max_message_id)`` a Telegram message stands for."""
+        conn = await self._get_conn()
+        async with conn.execute(
+            "SELECT max_chat_id, max_message_id FROM message_map "
+            "WHERE tg_chat_id = ? AND tg_message_id = ?",
+            (str(tg_chat_id), int(tg_message_id)),
+        ) as cur:
+            row = await cur.fetchone()
+        return None if row is None else (str(row[0]), str(row[1]))
+
+    async def tg_message_for(self, max_chat_id: Any, max_message_id: Any,
+                             tg_chat_id: Any) -> int | None:
+        """The Telegram message a MAX message was forwarded as (the latest,
+        if it went out in several)."""
+        conn = await self._get_conn()
+        async with conn.execute(
+            "SELECT tg_message_id FROM message_map WHERE max_chat_id = ? "
+            "AND max_message_id = ? AND tg_chat_id = ? "
+            "ORDER BY created_at DESC, tg_message_id DESC LIMIT 1",
+            (str(max_chat_id), str(max_message_id), str(tg_chat_id)),
+        ) as cur:
+            row = await cur.fetchone()
+        return None if row is None else int(row[0])
+
+    async def tg_messages_for(self, max_chat_id: Any, max_message_id: Any,
+                              tg_chat_id: Any) -> list[int]:
+        """Every Telegram message a MAX message went out as — a message with
+        attachments can take several."""
+        conn = await self._get_conn()
+        async with conn.execute(
+            "SELECT tg_message_id FROM message_map WHERE max_chat_id = ? "
+            "AND max_message_id = ? AND tg_chat_id = ? ORDER BY tg_message_id",
+            (str(max_chat_id), str(max_message_id), str(tg_chat_id)),
+        ) as cur:
+            return [int(row[0]) for row in await cur.fetchall()]
+
+    async def forget_message(self, max_chat_id: Any, max_message_id: Any) -> None:
+        """Drop the pairs of a MAX message that no longer exists."""
+        conn = await self._get_conn()
+        await conn.execute(
+            "DELETE FROM message_map WHERE max_chat_id = ? AND max_message_id = ?",
+            (str(max_chat_id), str(max_message_id)),
+        )
+        await conn.commit()
+
+    async def _native_poll_conn(self):
+        conn=await self._get_conn()
+        await conn.execute("""CREATE TABLE IF NOT EXISTS native_poll (
+            poll_id TEXT PRIMARY KEY, max_chat_id TEXT NOT NULL, max_message_id TEXT NOT NULL,
+            tg_chat_id TEXT NOT NULL, tg_message_id INTEGER NOT NULL, thread_id INTEGER NOT NULL,
+            max_poll_id INTEGER NOT NULL, choices TEXT NOT NULL,
+            attempted INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL,
+            UNIQUE(max_chat_id,max_message_id,tg_chat_id,thread_id))""")
+        return conn
+
+    async def register_native_poll(self,pid,mc,mid,tc,tm,thread,spec):
+        conn=await self._native_poll_conn()
+        now=time.time()
+        await conn.execute("INSERT INTO native_poll "
+            "(poll_id,max_chat_id,max_message_id,tg_chat_id,tg_message_id,thread_id,max_poll_id,choices,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (str(pid),str(mc),str(mid),str(tc),int(tm),int(thread),spec["poll_id"],
+             json.dumps([spec["ids"],spec["texts"]],ensure_ascii=False),now))
+        await conn.execute("INSERT OR REPLACE INTO message_map "
+            "(tg_chat_id,tg_message_id,max_chat_id,max_message_id,created_at) VALUES(?,?,?,?,?)",
+            (str(tc),int(tm),str(mc),str(mid),now))
+        await conn.commit()
+
+    async def native_poll_record(self,*,pid=None,tc=None,tm=None,mc=None,mid=None,thread=None):
+        conn=await self._native_poll_conn()
+        if pid is not None:
+            where,args="poll_id=?",(str(pid),)
+        elif mc is not None and mid is not None and tc is not None and thread is not None:
+            where,args="max_chat_id=? AND max_message_id=? AND tg_chat_id=? AND thread_id=?",(str(mc),str(mid),str(tc),int(thread))
+        elif tc is not None and tm is not None:
+            where,args="tg_chat_id=? AND tg_message_id=?",(str(tc),int(tm))
+        else:
+            return None
+        async with conn.execute("SELECT poll_id,max_chat_id,max_message_id,tg_chat_id,tg_message_id,"
+                                "thread_id,max_poll_id,choices,attempted FROM native_poll WHERE "+where,args) as cur:
+            row=await cur.fetchone()
+        if row is None:
+            return None
+        pid,mc,mid,tc,tm,thread,mpid,choices,attempted=row
+        ids,texts=json.loads(choices)
+        return {"pid":pid,"mc":mc,"mid":mid,"tc":tc,"tm":tm,"thread":thread,
+                "max_poll_id":mpid,"ids":ids,"texts":texts,"attempted":attempted}
+
+    async def claim_native_vote(self,pid):
+        conn=await self._native_poll_conn()
+        async with conn.execute("UPDATE native_poll SET attempted=1 WHERE poll_id=? AND attempted=0",
+                                (str(pid),)) as cur:
+            claimed=cur.rowcount==1
+        await conn.commit()
+        return claimed
+
+    async def _poll_watch_conn(self):
+        conn=await self._get_conn()
+        await conn.execute("""CREATE TABLE IF NOT EXISTS poll_watch (
+            max_chat_id TEXT NOT NULL, max_message_id TEXT NOT NULL,
+            tg_chat_id TEXT NOT NULL, tg_message_id INTEGER NOT NULL,
+            snapshot TEXT NOT NULL DEFAULT '{}', created_at REAL NOT NULL,
+            checked_at REAL NOT NULL DEFAULT 0,
+            PRIMARY KEY(max_chat_id,max_message_id,tg_chat_id,tg_message_id))""")
+        return conn
+
+    async def watch_poll(self, max_chat_id, max_message_id, tg_chat_id, tg_message_id):
+        if None in (max_chat_id,max_message_id,tg_chat_id,tg_message_id):
+            return
+        conn=await self._poll_watch_conn()
+        await conn.execute("INSERT OR IGNORE INTO poll_watch "
+                           "(max_chat_id,max_message_id,tg_chat_id,tg_message_id,created_at) "
+                           "VALUES(?,?,?,?,?)",
+                           (str(max_chat_id),str(max_message_id),str(tg_chat_id),int(tg_message_id),time.time()))
+        await conn.commit()
+
+    async def due_poll_watches(self):
+        conn=await self._poll_watch_conn()
+        now=time.time()
+        await conn.execute("DELETE FROM poll_watch WHERE created_at < ?",(now-30*86400,))
+        async with conn.execute("SELECT max_chat_id,max_message_id,tg_chat_id,tg_message_id,snapshot "
+                                "FROM poll_watch WHERE checked_at < ? "
+                                "ORDER BY checked_at LIMIT 10",(now-20,)) as cur:
+            rows=await cur.fetchall()
+        for mc,mid,tc,tm,_ in rows:
+            await conn.execute("UPDATE poll_watch SET checked_at=? WHERE max_chat_id=? "
+                               "AND max_message_id=? AND tg_chat_id=? AND tg_message_id=?",
+                               (now,mc,mid,tc,tm))
+        await conn.commit()
+        return [(mc,mid,tc,tm,json.loads(data)) for mc,mid,tc,tm,data in rows]
+
+    async def update_poll_watch(self,mc,mid,tc,tm,snapshot):
+        conn=await self._poll_watch_conn()
+        await conn.execute("UPDATE poll_watch SET snapshot=? WHERE max_chat_id=? AND max_message_id=? "
+                           "AND tg_chat_id=? AND tg_message_id=?",
+                           (json.dumps(snapshot,ensure_ascii=False),str(mc),str(mid),str(tc),int(tm)))
+        await conn.commit()
+
+    async def save_max_chats(self, chats: list[dict], *, complete: bool) -> None:
+        """Store the MAX chat list. ``complete`` says the list is the whole
+        account: only then do chats missing from it go — a walk cut short
+        must not read as having left them."""
+        now = time.time()
+        rows = [
+            (str(chat["id"]), chat.get("type"), chat.get("title"),
+             json.dumps(chat, default=str, ensure_ascii=False), now)
+            for chat in chats if isinstance(chat, dict) and chat.get("id") is not None
+        ]
+        conn = await self._get_conn()
+        if complete:
+            await conn.execute("DELETE FROM max_chats")
+        await conn.executemany(
+            "INSERT INTO max_chats (chat_id, type, title, data, updated_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(chat_id) DO UPDATE SET type = excluded.type, "
+            "    title = excluded.title, data = excluded.data, "
+            "    updated_at = excluded.updated_at",
+            rows,
+        )
+        await conn.commit()
+
+    async def replace_max_contacts(self, contacts: list[tuple[Any, str | None, dict]]) -> None:
+        """Replace the stored contact list with a full one from MAX:
+        ``(user_id, name, contact dict)`` per contact."""
+        now = time.time()
+        rows = [
+            (str(user_id), name, data.get("status"),
+             json.dumps(data, default=str, ensure_ascii=False), now)
+            for user_id, name, data in contacts
+        ]
+        conn = await self._get_conn()
+        await conn.execute("DELETE FROM max_contacts")
+        await conn.executemany(
+            "INSERT OR REPLACE INTO max_contacts (user_id, name, status, data, updated_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            rows,
+        )
+        await conn.commit()
+
+    async def add_max_contact(self, user_id: Any, name: str | None, data: dict) -> None:
+        """One contact added since the last full list (see add_contact)."""
+        conn = await self._get_conn()
+        await conn.execute(
+            "INSERT OR REPLACE INTO max_contacts (user_id, name, status, data, updated_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (str(user_id), name, (data or {}).get("status"),
+             json.dumps(data or {}, default=str, ensure_ascii=False), time.time()),
+        )
+        await conn.commit()
+
+    async def max_list_counts(self) -> tuple[int, int]:
+        """How many chats and contacts the database holds, as rows."""
+        conn = await self._get_conn()
+        async with conn.execute("SELECT COUNT(*) FROM max_chats") as cur:
+            chats = (await cur.fetchone())[0]
+        async with conn.execute("SELECT COUNT(*) FROM max_contacts") as cur:
+            contacts = (await cur.fetchone())[0]
+        return int(chats), int(contacts)
+
+    async def max_contact_ids(self) -> set[int]:
+        """Who is in the account's MAX contacts. A contact MAX lists as
+        REMOVED was one once and no longer is."""
+        conn = await self._get_conn()
+        async with conn.execute(
+            "SELECT user_id FROM max_contacts "
+            "WHERE status IS NULL OR UPPER(status) != 'REMOVED'"
+        ) as cur:
+            rows = await cur.fetchall()
+        ids = set()
+        for (user_id,) in rows:
+            try:
+                ids.add(int(user_id))
+            except (TypeError, ValueError):
+                continue
+        return ids
 
     async def mark_sent_by_bridge(self, chat_id: Any, message_id: Any) -> None:
         """Remember that this MAX message came from the bridge.

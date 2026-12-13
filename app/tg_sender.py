@@ -2,7 +2,14 @@ import asyncio
 import io
 import logging
 
-from telegram import Bot, InputFile, InputMediaDocument, InputMediaPhoto, InputMediaVideo
+from telegram import (
+    Bot,
+    InputFile,
+    InputMediaDocument,
+    InputMediaPhoto,
+    InputMediaVideo,
+    ReplyParameters,
+)
 from telegram.constants import ParseMode, ReactionEmoji
 from telegram.error import BadRequest, InvalidToken, NetworkError, RetryAfter, TimedOut
 from telegram.request import HTTPXRequest
@@ -22,7 +29,26 @@ log = logging.getLogger(__name__)
 # level.
 DELIVERED_REACTION = "🕊"
 READ_RECEIPT_REACTION = "👀"
+# Shown for a MAX reaction Telegram has no way to show (its emoji is not in
+# the set a bot may react with): something was reacted, without a guess at
+# what. Neutral on purpose — a 👍 would claim approval nobody gave.
+NEUTRAL_REACTION = "💊"
 _ALLOWED_REACTIONS = frozenset(e.value for e in ReactionEmoji)
+
+
+def telegram_reaction(emoji: str | None) -> str | None:
+    """The emoji as Telegram lets a bot react with it, or None.
+
+    MAX and Telegram spell some emoji differently — with or without the
+    U+FE0F variation selector (❤️ against ❤) — so both spellings are tried.
+    """
+    if not emoji:
+        return None
+    for candidate in (emoji, emoji.replace("\ufe0f", ""), emoji + "\ufe0f"):
+        if candidate in _ALLOWED_REACTIONS:
+            return candidate
+    return None
+
 
 # How Telegram words "that forum topic no longer exists" — someone deleted
 # it by hand in Telegram, while the bridge still has it on file.
@@ -236,6 +262,59 @@ class TelegramSender:
             return False
         return bool(result)
 
+    async def edit_text_or_caption(self, chat_id: str | int, message_id: int,
+                                   text: str) -> bool:
+        """Replace the text of one of the bot's own messages (HTML).
+
+        A forwarded MAX message is either a text message or media with a
+        caption, and which one isn't on record — so the text is tried
+        first and the caption when Telegram says there is no text.
+        """
+        try:
+            await self._retry(
+                lambda: self._bot.edit_message_text(
+                    chat_id=chat_id, message_id=message_id,
+                    text=text[:TG_MAX_LENGTH], parse_mode=ParseMode.HTML),
+                permanent=(BadRequest,),
+            )
+            return True
+        except BadRequest as exc:
+            if "not modified" in str(exc).lower():
+                return True
+            if "no text in the message" not in str(exc).lower():
+                log.warning("Telegram refused editing message %s in %s: %s",
+                            message_id, chat_id, exc)
+                return False
+        try:
+            await self._retry(
+                lambda: self._bot.edit_message_caption(
+                    chat_id=chat_id, message_id=message_id,
+                    caption=self._truncate_caption(text), parse_mode=ParseMode.HTML),
+                permanent=(BadRequest,),
+            )
+            return True
+        except BadRequest as exc:
+            if "not modified" in str(exc).lower():
+                return True
+            log.warning("Telegram refused editing the caption of message %s in %s: %s",
+                        message_id, chat_id, exc)
+            return False
+
+    async def clear_reaction(self, chat_id: str | int, message_id: int) -> bool:
+        """Take the bot's reaction off a Telegram message (best-effort)."""
+        try:
+            result = await self._retry(
+                lambda: self._bot.set_message_reaction(
+                    chat_id=chat_id, message_id=message_id, reaction=[],
+                ),
+                permanent=(BadRequest,),
+            )
+        except BadRequest as exc:
+            log.warning("Telegram refused clearing the reaction on message %s in %s: %s",
+                        message_id, chat_id, exc)
+            return False
+        return bool(result)
+
     # ── forum topics ───────────────────────────────────────────────
 
     async def ensure_topic(self, max_chat_id, title: str, *, force_rename: bool = False) -> int | None:
@@ -378,20 +457,56 @@ class TelegramSender:
     # care about routing (e.g. bot-status notifications) can omit it and it
     # falls back to the configured default group.
 
+    async def send_native_max_poll(self, spec, header, message_thread_id=None, chat_id=None):
+        from app.message_compat import native_poll_refresh_keyboard
+        from html import unescape
+        import re
+        # The local Telegram vote is necessarily visible. No misleading
+        # anonymous copy and no invented Telegram tally from MAX.
+        context = unescape(re.sub(r"<[^>]*>", "", header))[:250]
+        description = (context+"\n" if context else "") + (
+            "Оригинал в MAX анонимный. Голос в Telegram виден участникам. "
+            if spec["anonymous"] else "") + (
+            "Один голос от общего аккаунта MAX. Счётчики Telegram локальные; "
+            "актуальные результаты — по кнопке.")
+        try:
+            return await self._retry(lambda: self._bot.send_poll(
+            chat_id=chat_id if chat_id is not None else self._default_chat_id,
+            message_thread_id=message_thread_id, question=spec["question"],
+            options=spec["texts"], is_anonymous=False, type="regular",
+            allows_multiple_answers=spec["multiple"], allows_revoting=False,
+            allow_adding_options=False, shuffle_options=False,
+            is_closed=spec["closed"], description=description,
+            reply_markup=native_poll_refresh_keyboard()), permanent=(BadRequest,))
+        except BadRequest as exc:
+            if _is_topic_gone(exc):
+                raise TopicGone(str(exc)) from exc
+            raise
+
     async def send(self, text: str, message_thread_id: int | None = None,
-                    chat_id: str | int | None = None):
+                    chat_id: str | int | None = None,
+                    reply_to_message_id: int | None = None, reply_markup=None):
         if not text:
             return None
 
         if len(text) > TG_MAX_LENGTH:
             text = text[: TG_MAX_LENGTH - 20] + "\n\n[...усечено]"
 
+        extra = {}
+        if reply_markup is not None:
+            extra['reply_markup'] = reply_markup
+        if reply_to_message_id is not None:
+            # A reply whose original was deleted in Telegram still goes out,
+            # just without the quote.
+            extra["reply_parameters"] = ReplyParameters(
+                message_id=int(reply_to_message_id), allow_sending_without_reply=True)
         return await self._retry(
             lambda: self._bot.send_message(
                 chat_id=chat_id if chat_id is not None else self._default_chat_id,
                 text=text,
                 parse_mode=ParseMode.HTML,
                 message_thread_id=message_thread_id,
+                **extra,
             )
         )
 
@@ -473,16 +588,44 @@ class TelegramSender:
         return result
 
     async def send_sticker(self, data: bytes, message_thread_id: int | None = None,
-                           chat_id: str | int | None = None):
+                           chat_id: str | int | None = None, filename: str = "sticker.webp"):
         if self._too_large(data, "sticker"):
             return None
         return await self._retry(
             lambda: self._bot.send_sticker(
                 chat_id=chat_id if chat_id is not None else self._default_chat_id,
-                sticker=InputFile(io.BytesIO(data), filename="sticker.webp"),
+                sticker=InputFile(io.BytesIO(data), filename=filename),
                 message_thread_id=message_thread_id,
             )
         )
+
+    async def send_animation(self, data: bytes, caption="", filename="animation.gif",
+                             message_thread_id=None, chat_id=None):
+        if self._too_large(data, "animation"):
+            return None
+        return await self._retry(lambda: self._bot.send_animation(
+            chat_id=chat_id if chat_id is not None else self._default_chat_id,
+            animation=InputFile(io.BytesIO(data), filename=filename),
+            caption=self._truncate_caption(caption) or None,
+            parse_mode=ParseMode.HTML, message_thread_id=message_thread_id))
+
+    async def send_video_note(self, data: bytes, message_thread_id=None, chat_id=None):
+        if self._too_large(data, "video note"):
+            return None
+        return await self._retry(lambda: self._bot.send_video_note(
+            chat_id=chat_id if chat_id is not None else self._default_chat_id,
+            video_note=InputFile(io.BytesIO(data), filename="video-note.mp4"),
+            message_thread_id=message_thread_id))
+
+    async def send_location(self, latitude, longitude, message_thread_id=None, chat_id=None):
+        return await self._retry(lambda: self._bot.send_location(
+            chat_id=chat_id if chat_id is not None else self._default_chat_id,
+            latitude=latitude, longitude=longitude, message_thread_id=message_thread_id))
+
+    async def send_contact(self, phone, name, message_thread_id=None, chat_id=None):
+        return await self._retry(lambda: self._bot.send_contact(
+            chat_id=chat_id if chat_id is not None else self._default_chat_id,
+            phone_number=phone, first_name=name, message_thread_id=message_thread_id))
 
     async def send_media_group(
         self,

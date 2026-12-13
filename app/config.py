@@ -36,6 +36,13 @@ class Settings:
     # everything newer than the last message it forwarded, per chat.
     catchup_enabled: bool = False
     catchup_limit: int = 50
+    # Someone not in the MAX contacts writing in a one-to-one chat is
+    # added to them (see max_listener).
+    auto_add_contacts: bool = False
+    sync_delete_max_to_tg: bool = False
+    allow_message_delete: bool = False
+    allow_chat_delete: bool = False
+    allow_message_edit: bool = False
 
 
 def _parse_chat_routes(raw: str | None) -> dict[str, int]:
@@ -163,4 +170,10 @@ def load_settings() -> Settings:
         backfill_limit=min(_int_env("MAX_BACKFILL_LIMIT", 20), 200),
         catchup_enabled=os.environ.get("MAX_CATCHUP", "").lower() in ("1", "true", "yes"),
         catchup_limit=min(_int_env("MAX_CATCHUP_LIMIT", 50), 200),
+        auto_add_contacts=os.environ.get("MAX_AUTO_ADD_CONTACTS", "").lower()
+        in ("1", "true", "yes", "on"),
+        sync_delete_max_to_tg=os.environ.get("SYNC_DELETE_MAX_TO_TG", "").lower() in ("1", "true", "yes", "on"),
+        allow_message_delete=os.environ.get("MAX_ALLOW_MESSAGE_DELETE", "").lower() in ("1", "true", "yes", "on"),
+        allow_chat_delete=os.environ.get("MAX_ALLOW_CHAT_DELETE", "").lower() in ("1", "true", "yes", "on"),
+        allow_message_edit=os.environ.get("MAX_ALLOW_MESSAGE_EDIT", "").lower() in ("1", "true", "yes", "on"),
     )
