@@ -72,3 +72,7 @@ Use read-only GET_POLL_UPDATES (306) for poll watches rather than treating MSG_G
 ### dev.5 native MAX-origin polls
 
 Represent compatible incoming MAX polls as native Telegram polls (single/multiple answers), with a refresh button for authoritative MAX results. The Telegram copy is explicitly non-anonymous because Bot API only reports individual answers for non-anonymous bot-created polls. MAX anonymity remains unchanged. One permitted user can submit one vote on behalf of the shared account; the bridge attempts it once, persists the attempt before sending, and stops the local poll after confirmed or already-voted response. A timeout is not retried automatically. Telegram's tally is local, not the MAX tally. Quiz, over-limit or malformed polls use the existing interactive text fallback. Old text polls still work. Native option IDs and source topic are validated before sending; new options added in MAX are not silently mapped to old Telegram indexes. Existing TG-origin poll notifications remain unchanged.
+
+## 1.0.0-rc.1
+
+Release candidate. See README, INSTALL, CONFIGURATION, UPGRADE, SECURITY and CHANGELOG. Automatic reverse deletion is deliberately outside this stable scope; `/rm` remains an explicit operation. Both architecture jobs must pass before publishing stable images.
