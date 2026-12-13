@@ -29,6 +29,9 @@ jobs:
           set -euo pipefail
           cp .env.example .env
           unset MAX2TG_VERSION
+          sed -i '/^MAX2TG_VERSION=/d' .env
+          test "$(docker compose config --images)" = ghcr.io/indie-master/max2tg-bridge:latest
+          printf '\nMAX2TG_VERSION=latest\n' >> .env
           test "$(docker compose config --images)" = ghcr.io/indie-master/max2tg-bridge:latest
           sed -i 's/^MAX2TG_VERSION=.*/MAX2TG_VERSION=1.0.0/' .env
           test "$(docker compose config --images)" = ghcr.io/indie-master/max2tg-bridge:1.0.0
