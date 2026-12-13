@@ -1,7 +1,6 @@
 services:
   max2tg:
-    build: .
-    image: max2tg-bridge:1.0.0
+    image: ghcr.io/indie-master/max2tg-bridge:${MAX2TG_VERSION:-latest}
     restart: unless-stopped
     env_file: .env
     environment:
