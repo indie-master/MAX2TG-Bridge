@@ -167,9 +167,9 @@ async def test_sticker_preserves_bytes_and_animation_upload(monkeypatch):
     monkeypatch.setattr("app.sticker_convert.sticker_to_gif",converter)
     await _upload_media_by_spec(MagicMock(),{"kind":"sticker","file_id":"y","filename":"sticker.tgs",
                                              "mimetype":"application/x-tgsticker"},c,42,100000)
-    c.upload_file.assert_awaited_once()
-    assert c.upload_file.await_args.args[0]==b"GIF89a-test"
-    assert c.upload_file.await_args.kwargs["filename"]=="sticker.gif"
+    c.upload_file.assert_not_awaited()
+    assert c.upload_photo.await_args.args[0]==b"GIF89a-test"
+    assert c.upload_photo.await_args.kwargs["filename"]=="sticker.gif"
     converter.assert_awaited_once()
     await _upload_media_by_spec(MagicMock(),{"kind":"animation","file_id":"z","mimetype":"video/mp4"},c,42,100000)
     c.upload_video.assert_awaited_once()

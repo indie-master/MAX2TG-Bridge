@@ -60,3 +60,7 @@ Pilot 0.11.5-indie.2-dev.1 keeps explicit FILE attachments as documents, uses th
 - New Telegram-origin polls are monitored every 20 seconds (up to 10 per sweep, 30 days). Notifications are replies in the original topic, using only voter IDs exposed by non-anonymous MAX polls. For an existing Telegram-origin poll, reply /poll once to register it. This does not modify Telegram's independent native poll counters. Partial voter lists cannot establish all identities or removals. Snapshot persists after successful notification; a crash between delivery and DB commit may duplicate a notice.
 
 GIF conversion verifies multiple frames; the 256px/15fps conversion is intentionally bounded (Telegram sticker duration up to 3 seconds). Both conversion processes have CPU/address-space/time limits; external Lottie image paths are rejected. Debian librlottie0-1 uses the ABI-specific library name librlottie.so.0-1.
+
+## dev.3
+
+Use read-only GET_POLL_UPDATES (306) for poll watches rather than treating MSG_GET as live tally. Report total even when MAX hides per-answer counts; do not infer missing votes. Anonymous identity fields are discarded, and the previous anonymity flag is retained. Telegram-origin /poll registers monitoring and reports results instead of attempting to edit an independent Telegram poll. GIF sticker bytes go through PyMax Photo (GIF MIME) instead of File; actual animation playback and live poll response schema remain acceptance gates. Native voice and text paths unchanged.

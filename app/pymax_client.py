@@ -1707,6 +1707,49 @@ class PyMaxClient:
                  if getattr(a, "type", None) == "POLL"]
         return polls[0] if len(polls) == 1 else None
 
+    async def fetch_poll_updates(self, chat_id, message_id):
+        """Read the current poll state, not the MSG_GET message snapshot.
+
+        PyMax 2.5.0 exposes the GET_POLL_UPDATES opcode but no convenience
+        method. The read-only request follows the MAX poll protocol.
+        """
+        from pymax.protocol import Opcode
+        base = await self.fetch_poll(chat_id, message_id)
+        if base is None:
+            return None
+        poll_id = base.get("pollId", base.get("poll_id"))
+        if type(poll_id) is not int:
+            return None
+        frame = await asyncio.wait_for(self._client._app.invoke(
+            Opcode.GET_POLL_UPDATES, {"chatId": int(chat_id),
+                "polls": [{"messageId": int(message_id), "pollId": poll_id}]}),
+            timeout=USER_LOOKUP_TIMEOUT)
+        payload = frame.payload
+        rows = payload.get("polls") if isinstance(payload, dict) else None
+        if not isinstance(rows, list):
+            log.warning("MAX poll updates: unexpected response structure")
+            return None
+        matching = [p for p in rows if isinstance(p, dict) and
+                    str(p.get("pollId", p.get("poll_id"))) == str(poll_id)]
+        if len(matching) != 1:
+            return None
+        update = matching[0]
+        state = update.get("state")
+        if not isinstance(state, dict) or type(state.get("total")) is not int or state["total"] < 0:
+            return None
+        result = {**base, **update, "state": state}
+        # Never relax an anonymity flag in a partial refresh response.
+        from app.message_compat import poll_flags
+        result["settings"] = poll_flags(result) | (poll_flags(base) & 1)
+        if result["settings"] & 1:
+            # Drop identity fields before returning data to the monitor.
+            result["state"] = {"total": state["total"],
+                "result": [{"answerId": r.get("answerId", r.get("answer_id")),
+                            "voteCount": r.get("voteCount", r.get("vote_count"))}
+                           for r in state["result"] if isinstance(r,dict)]
+                          if isinstance(state.get("result"), list) else None}
+        return result
+
     async def vote_on_poll(self, chat_id, message_id, poll, answer_ids):
         poll_id = poll.get("pollId", poll.get("poll_id"))
         if type(poll_id) is not int:

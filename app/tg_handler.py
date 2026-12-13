@@ -647,8 +647,10 @@ async def _upload_media_by_spec(bot, spec: dict, max_client, max_chat_id, max_up
             if not gif:
                 log.warning("Animated sticker conversion failed; keeping outbox for retry")
                 return None
-            return await max_client.upload_file(gif, chat_id=max_chat_id,
-                                                filename="sticker.gif", mimetype="image/gif")
+            # Photo supports GIF explicitly in PyMax 2.5.0. Sending the
+            # same bytes via File merely displays a downloadable document.
+            return await max_client.upload_photo(gif, chat_id=max_chat_id,
+                                                 filename="sticker.gif", mimetype="image/gif")
         if spec.get("mimetype") == "image/webp":
             try:
                 from PIL import Image
@@ -1007,6 +1009,12 @@ async def _poll_action(update, context, *, refresh=False, answer_id=None):
             return
         if refresh and not query and isinstance(getattr(getattr(message,"reply_to_message",None),"poll",None),Poll):
             await client.outbox.watch_poll(pair[0],pair[1],tg_chat_id,reply_id)
+            fresh = await client.fetch_poll_updates(pair[0],pair[1])
+            if fresh is None:
+                await respond("Мониторинг включён. Свежие результаты MAX пока недоступны.")
+                return
+            await respond("Мониторинг включён.\n"+render_poll(fresh, instruction=False))
+            return
         if not refresh:
             if answer_id is not None:
                 if poll_flags(poll) & (2|8):

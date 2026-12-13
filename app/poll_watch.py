@@ -14,12 +14,11 @@ def snapshot(poll):
     if not isinstance(state,dict) or type(state.get("total")) is not int:
         return None
     rows = state.get("result")
-    if not isinstance(rows,list):
-        if state["total"] != 0:
-            return None
+    visible = isinstance(rows,list)
+    if not visible:
         rows=[]
     anonymous=bool(poll_flags(poll)&1)
-    counts={k:0 for k in labels}
+    counts={k: (0 if state["total"]==0 else None) for k in labels}
     voters={}
     for row in rows:
         if not isinstance(row,dict):
@@ -31,7 +30,8 @@ def snapshot(poll):
         counts[key]=n
         if anonymous:
             continue
-        for vote in row.get("votes") or []:
+        votes = row.get("votes")
+        for vote in votes if isinstance(votes,list) else []:
             if isinstance(vote,dict):
                 user=vote.get("userId",vote.get("user_id"))
                 if type(user) is int:
@@ -64,7 +64,8 @@ async def describe_change(old,new,resolver):
         if not changed and old.get("counts")!=new["counts"]:
             lines.append("Результаты изменились. Имена новых участников не предоставлены MAX.")
     for key,label in list(new["labels"].items())[:12]:
-        lines.append(escape(label[:100])+": "+str(new["counts"].get(key,0)))
+        count=new["counts"].get(key)
+        lines.append(escape(label[:100])+": "+(str(count) if count is not None else "скрыто MAX"))
     lines.append("Всего голосов: "+str(new["total"]))
     if new["closed"]:
         lines.append("Опрос закрыт.")
@@ -90,7 +91,7 @@ async def check_poll(client,sender,watch):
     pair=await client.outbox.max_pair_for(tc,tm)
     if pair is None or tuple(map(str,pair))!=(str(mc),str(mid)):
         return
-    poll=await client.fetch_poll(mc,mid)
+    poll=await client.fetch_poll_updates(mc,mid)
     new=snapshot(poll) if poll else None
     if new is None:
         return
