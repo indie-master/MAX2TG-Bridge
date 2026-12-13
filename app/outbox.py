@@ -383,6 +383,57 @@ class Outbox:
         )
         await conn.commit()
 
+    async def _native_poll_conn(self):
+        conn=await self._get_conn()
+        await conn.execute("""CREATE TABLE IF NOT EXISTS native_poll (
+            poll_id TEXT PRIMARY KEY, max_chat_id TEXT NOT NULL, max_message_id TEXT NOT NULL,
+            tg_chat_id TEXT NOT NULL, tg_message_id INTEGER NOT NULL, thread_id INTEGER NOT NULL,
+            max_poll_id INTEGER NOT NULL, choices TEXT NOT NULL,
+            attempted INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL,
+            UNIQUE(max_chat_id,max_message_id,tg_chat_id,thread_id))""")
+        return conn
+
+    async def register_native_poll(self,pid,mc,mid,tc,tm,thread,spec):
+        conn=await self._native_poll_conn()
+        now=time.time()
+        await conn.execute("INSERT INTO native_poll "
+            "(poll_id,max_chat_id,max_message_id,tg_chat_id,tg_message_id,thread_id,max_poll_id,choices,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (str(pid),str(mc),str(mid),str(tc),int(tm),int(thread),spec["poll_id"],
+             json.dumps([spec["ids"],spec["texts"]],ensure_ascii=False),now))
+        await conn.execute("INSERT OR REPLACE INTO message_map "
+            "(tg_chat_id,tg_message_id,max_chat_id,max_message_id,created_at) VALUES(?,?,?,?,?)",
+            (str(tc),int(tm),str(mc),str(mid),now))
+        await conn.commit()
+
+    async def native_poll_record(self,*,pid=None,tc=None,tm=None,mc=None,mid=None,thread=None):
+        conn=await self._native_poll_conn()
+        if pid is not None:
+            where,args="poll_id=?",(str(pid),)
+        elif mc is not None and mid is not None and tc is not None and thread is not None:
+            where,args="max_chat_id=? AND max_message_id=? AND tg_chat_id=? AND thread_id=?",(str(mc),str(mid),str(tc),int(thread))
+        elif tc is not None and tm is not None:
+            where,args="tg_chat_id=? AND tg_message_id=?",(str(tc),int(tm))
+        else:
+            return None
+        async with conn.execute("SELECT poll_id,max_chat_id,max_message_id,tg_chat_id,tg_message_id,"
+                                "thread_id,max_poll_id,choices,attempted FROM native_poll WHERE "+where,args) as cur:
+            row=await cur.fetchone()
+        if row is None:
+            return None
+        pid,mc,mid,tc,tm,thread,mpid,choices,attempted=row
+        ids,texts=json.loads(choices)
+        return {"pid":pid,"mc":mc,"mid":mid,"tc":tc,"tm":tm,"thread":thread,
+                "max_poll_id":mpid,"ids":ids,"texts":texts,"attempted":attempted}
+
+    async def claim_native_vote(self,pid):
+        conn=await self._native_poll_conn()
+        async with conn.execute("UPDATE native_poll SET attempted=1 WHERE poll_id=? AND attempted=0",
+                                (str(pid),)) as cur:
+            claimed=cur.rowcount==1
+        await conn.commit()
+        return claimed
+
     async def _poll_watch_conn(self):
         conn=await self._get_conn()
         await conn.execute("""CREATE TABLE IF NOT EXISTS poll_watch (

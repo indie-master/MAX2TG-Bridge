@@ -13,7 +13,7 @@ from app.config import Settings
 from app.delete_sync import delete_copies
 from app.message_compat import (render_max_text, render_poll, poll_keyboard, coordinates,
                                 contact_details, inline_keyboard_text, max_keyboard_markup,
-                                sticker_asset)
+                                sticker_asset, native_poll_spec, native_poll_refresh_keyboard)
 from app.outbox import Outbox
 from app.pymax_client import MaxMessage, MaxReactionEvent, MaxReadEvent, PyMaxClient
 from app.resolver import SAVED_MESSAGES_TITLE, ContactResolver
@@ -224,6 +224,34 @@ async def _send_attach(
     if atype == "CONTROL":
         return None
     if atype == "POLL":
+        spec=native_poll_spec(attach)
+        if spec and msg is not None and msg.message_id and chat_id is not None and thread_id is not None:
+            from types import SimpleNamespace
+            from telegram.error import BadRequest
+            box=client.outbox
+            existing=await box.native_poll_record(mc=msg.chat_id,mid=msg.message_id,
+                                                  tc=chat_id,thread=thread_id)
+            if existing is not None:
+                return SimpleNamespace(message_id=existing["tm"])
+            try:
+                sent=await sender.send_native_max_poll(spec,header_text,
+                                   message_thread_id=thread_id,chat_id=chat_id)
+            except BadRequest:
+                # A definite API rejection is safe to represent as text.
+                log.warning("Telegram rejected native poll; using interactive text")
+            else:
+                if sent is None:
+                    return None  # uncertain delivery: let the existing outbox retry
+                try:
+                    await box.register_native_poll(sent.poll.id,msg.chat_id,msg.message_id,
+                                                   chat_id,sent.message_id,thread_id,spec)
+                except Exception:
+                    # Do not recreate an already sent poll if SQLite fails.
+                    log.exception("Native poll delivered but its vote mapping could not be saved")
+                    await sender.send("Опрос доставлен, но связь голосования с MAX не сохранена. Голосуй в MAX.",
+                                      chat_id=chat_id,message_thread_id=thread_id,
+                                      reply_to_message_id=sent.message_id)
+                return sent
         return await sender.send(f"{header_text}\n{render_poll(attach)}",
                                  message_thread_id=thread_id, chat_id=chat_id,
                                  reply_markup=poll_keyboard(attach))
@@ -1025,6 +1053,17 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
         body = f"\n{render_max_text(msg.text, msg.raw)}" if msg.text else ""
         polls = [a for a in msg.attaches or [] if isinstance(a,dict) and a.get("_type")=="POLL"]
         if len(polls)==1:
+            native=await client.outbox.native_poll_record(tc=tg_chat_id,tm=tg_id)
+            if isinstance(native,dict):
+                # Telegram cannot edit a native poll's options or tally.
+                # Close voting if MAX closes it; otherwise refresh on demand.
+                if polls[0].get("settings",0)&8:
+                    try:
+                        await sender.bot.stop_poll(chat_id=tg_chat_id,message_id=tg_id,
+                                                   reply_markup=native_poll_refresh_keyboard())
+                    except Exception:
+                        log.warning("Could not close the native Telegram poll")
+                return
             try:
                 await sender.bot.edit_message_text(chat_id=tg_chat_id,message_id=tg_id,
                     text=f"{header}{body}\n{render_poll(polls[0])}",parse_mode="HTML",

@@ -457,6 +457,27 @@ class TelegramSender:
     # care about routing (e.g. bot-status notifications) can omit it and it
     # falls back to the configured default group.
 
+    async def send_native_max_poll(self, spec, header, message_thread_id=None, chat_id=None):
+        from app.message_compat import native_poll_refresh_keyboard
+        from html import unescape
+        import re
+        # The local Telegram vote is necessarily visible. No misleading
+        # anonymous copy and no invented Telegram tally from MAX.
+        context = unescape(re.sub(r"<[^>]*>", "", header))[:500]
+        description = (context+"\n" if context else "") + (
+            "Оригинал в MAX анонимный. Голос в Telegram виден участникам. "
+            if spec["anonymous"] else "") + (
+            "Один голос от общего аккаунта MAX. Счётчики Telegram локальные; "
+            "актуальные результаты — по кнопке.")
+        return await self._retry(lambda: self._bot.send_poll(
+            chat_id=chat_id if chat_id is not None else self._default_chat_id,
+            message_thread_id=message_thread_id, question=spec["question"],
+            options=spec["texts"], is_anonymous=False, type="regular",
+            allows_multiple_answers=spec["multiple"], allows_revoting=False,
+            allow_adding_options=False, shuffle_options=False,
+            is_closed=spec["closed"], description=description,
+            reply_markup=native_poll_refresh_keyboard()), permanent=(BadRequest,))
+
     async def send(self, text: str, message_thread_id: int | None = None,
                     chat_id: str | int | None = None,
                     reply_to_message_id: int | None = None, reply_markup=None):

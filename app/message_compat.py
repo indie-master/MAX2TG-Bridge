@@ -353,3 +353,44 @@ def standalone_custom_emoji(text,entities):
        isinstance(cid,str) and cid.isdecimal() and len(cid)<=32:
         return cid
     return None
+
+
+def native_poll_spec(attach):
+    """Exact options, no truncation or reinterpretation of MAX answer IDs."""
+    question=attach.get("title")
+    answers=poll_answers(attach)
+    flags=poll_flags(attach)
+    pid=attach.get("pollId",attach.get("poll_id"))
+    if not isinstance(question,str) or not 1<=len(question)<=300 or not question.strip():
+        return None
+    if type(pid) is not int or flags&16 or not 2<=len(answers)<=12:
+        return None
+    ids=[answer_id(a) for a in answers]
+    texts=[a.get("text") for a in answers]
+    if any(type(i) is not int for i in ids) or len(set(ids))!=len(ids):
+        return None
+    if any(not isinstance(t,str) or not t.strip() or len(t)>100 for t in texts):
+        return None
+    return {"question":question,"poll_id":pid,"ids":ids,"texts":texts,
+            "multiple":bool(flags&2),"anonymous":bool(flags&1),"closed":bool(flags&8)}
+
+
+def native_poll_refresh_keyboard():
+    return InlineKeyboardMarkup([[InlineKeyboardButton("Обновить результаты MAX",callback_data="mp:r")]])
+
+
+def native_poll_vote_ids(record, fresh, indexes):
+    """Resolve the displayed indexes to stored answer IDs, not current order."""
+    spec=native_poll_spec(fresh)
+    if not spec or spec["closed"] or spec["poll_id"]!=record["max_poll_id"]:
+        raise ValueError("Исходный опрос MAX изменён или закрыт.")
+    if not indexes or len(set(indexes))!=len(indexes) or (len(indexes)>1 and not spec["multiple"]):
+        raise ValueError("Недопустимый набор вариантов.")
+    if any(type(i) is not int or not 0<=i<len(record["ids"]) for i in indexes):
+        raise ValueError("Некорректный вариант.")
+    displayed=dict(zip(record["ids"],record["texts"]))
+    live=dict(zip(spec["ids"],spec["texts"]))
+    selected=[record["ids"][i] for i in indexes]
+    if any(i not in live or live[i]!=displayed[i] for i in selected):
+        raise ValueError("Варианты изменились в MAX. Голосуй в оригинале.")
+    return selected

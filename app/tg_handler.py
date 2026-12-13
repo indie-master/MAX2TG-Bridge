@@ -19,13 +19,15 @@ from telegram.ext import (
     ContextTypes,
     MessageHandler,
     MessageReactionHandler,
+    PollAnswerHandler,
     filters,
 )
 from telegram.request import HTTPXRequest
 
 from app import outbox
 from app.message_compat import (render_poll, poll_keyboard, poll_answers, poll_flags,
-                                poll_selection, standalone_custom_emoji)
+                                poll_selection, standalone_custom_emoji,
+                                native_poll_vote_ids, native_poll_refresh_keyboard)
 from app.outbox import PermanentDeliveryFailure, RefusedByMax
 from app.pymax_client import PyMaxClient, _normalized_phone
 from app.resolver import SAVED_MESSAGES_TITLE
@@ -1003,6 +1005,17 @@ async def _poll_action(update, context, *, refresh=False, answer_id=None):
         if not pair or str(pair[0]) != str(max_chat):
             await respond("Не найдена привязка опроса MAX.")
             return
+        # A native MAX-origin poll already has its own persistent mapping.
+        # It is never registered as an independent Telegram-origin poll.
+        if refresh and (query or isinstance(getattr(getattr(message,"reply_to_message",None),"poll",None),Poll)):
+            native=await client.outbox.native_poll_record(tc=tg_chat_id,tm=reply_id)
+            if isinstance(native,dict):
+                fresh=await client.fetch_poll_updates(pair[0],pair[1])
+                await context.bot.send_message(chat_id=tg_chat_id,message_thread_id=thread_id,
+                    reply_to_message_id=reply_id,parse_mode="HTML",
+                    text=("Актуальные результаты MAX:\n"+render_poll(fresh,instruction=False))
+                         if fresh is not None else "Свежие результаты MAX пока недоступны.")
+                return
         poll = await client.fetch_poll(pair[0], pair[1])
         if poll is None:
             await respond("Опрос MAX недоступен.")
@@ -1048,6 +1061,77 @@ async def _poll_action(update, context, *, refresh=False, answer_id=None):
     except Exception:
         log.warning("MAX poll operation did not complete", exc_info=True)
         await respond("Не удалось выполнить действие с опросом MAX. Проверь результаты перед повтором.")
+
+
+async def _on_native_poll_answer(update, context):
+    """One explicit, authorized Telegram vote represents the shared MAX account.
+
+    Persist the attempt before the network call. An ambiguous timeout never
+    causes a second vote from a replayed event or another Telegram user.
+    """
+    event=update.poll_answer
+    allowed=context.bot_data.get(ALLOWED_USER_KEY)
+    user=getattr(event,"user",None)
+    if not event or not user or user.is_bot or not allowed or user.id not in allowed:
+        return
+    client=context.bot_data.get(MAX_CLIENT_KEY)
+    store=context.bot_data.get(TOPIC_STORE_KEY)
+    if client is None or store is None:
+        return
+    try:
+        record=await client.outbox.native_poll_record(pid=event.poll_id)
+        if not record:
+            return
+        tc,tm,thread=record["tc"],record["tm"],record["thread"]
+        bound=store.chat_for_topic(int(tc),thread)
+        pair=await client.outbox.max_pair_for(tc,tm)
+        if bound is None or str(bound)!=record["mc"] or pair is None or tuple(map(str,pair))!=(record["mc"],record["mid"]):
+            return
+        async def respond(text):
+            await context.bot.send_message(chat_id=tc,message_thread_id=thread,
+                    reply_to_message_id=tm,text=text,parse_mode="HTML")
+        if not event.option_ids:
+            await respond("Отмена локального голоса не отменяет голос в MAX.")
+            return
+        if record["attempted"]:
+            # Telegram may deliver the same update twice; no extra vote.
+            return
+        poll=await client.fetch_poll(record["mc"],record["mid"])
+        if poll is None:
+            await respond("Опрос MAX недоступен. Голос не отправлен.")
+            return
+        ids=native_poll_vote_ids(record,poll,list(event.option_ids))
+        if not await client.outbox.claim_native_vote(record["pid"]):
+            return
+        try:
+            result=await client.vote_on_poll(record["mc"],record["mid"],poll,ids)
+        except ApiError as exc:
+            if str(exc.error)=="poll.already.voted":
+                await respond("Общий аккаунт MAX уже проголосовал. Обнови результаты.")
+                result=None
+            else:
+                await respond("MAX отклонил голос. Проверь оригинальный опрос.")
+                return
+        except Exception:
+            log.warning("Native MAX poll vote outcome unknown")
+            await respond("MAX не подтвердил голос. Обнови результаты; автоматического повтора не будет.")
+            return
+        else:
+            if result is None:
+                await respond("MAX не подтвердил голос. Обнови результаты.")
+                return
+            await respond("✅ Голос принят MAX.\n"+render_poll(result,instruction=False))
+        try:
+            # One shared account: stop the local vote after submission.
+            # The refresh button stays on the native Telegram poll.
+            await context.bot.stop_poll(chat_id=tc,message_id=tm,
+                                       reply_markup=native_poll_refresh_keyboard())
+        except Exception:
+            log.warning("Could not close local native poll after vote")
+    except ValueError as exc:
+        await respond(escape(str(exc)))
+    except Exception:
+        log.warning("Native poll answer could not be processed",exc_info=True)
 
 
 async def _cmd_vote(update, context):
@@ -2743,6 +2827,7 @@ def build_tg_app(token: str, max_client: PyMaxClient, supergroup_id: str,
     app.add_handler(CommandHandler("vote", _cmd_vote, filters=chat_filter))
     app.add_handler(CommandHandler("poll", _cmd_poll, filters=chat_filter))
     app.add_handler(CallbackQueryHandler(_on_poll_callback, pattern=r"^mp:"))
+    app.add_handler(PollAnswerHandler(_on_native_poll_answer))
     app.add_handler(CallbackQueryHandler(_on_max_keyboard_callback,pattern=r"^mk:"))
     app.add_handler(CallbackQueryHandler(_on_del_callback, pattern=r"^del:"))
     app.add_handler(MessageReactionHandler(_on_message_reaction))
