@@ -539,3 +539,66 @@ async def test_new_poll_registration_does_not_resend_confirmed_poll(monkeypatch)
     assert result
     box.watch_poll.assert_awaited_once_with(0,123,-100,7)
     client.send_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_max_gif_wire_photo_uses_mp4_not_poster():
+    from types import SimpleNamespace as NS
+    from pymax.types.domain.attachments import PhotoAttachment
+    from app.pymax_client import _attachment_to_dict
+    attach = PhotoAttachment.model_validate({
+        "_type":"PHOTO","photoId":12,"photoToken":"synthetic","width":256,"height":256,
+        "baseUrl":"https://i.oneme.ru/poster.jpg","gif":True,
+        "mp4Url":"https://v2.oneme.ru/animation.mp4",
+    })
+    wire = _attachment_to_dict(attach)
+    assert wire["gif"] is True and wire["mp4Url"].endswith(".mp4")
+    data = b"\x00\x00\x00\x18ftypmp42" + bytes(16)
+    client = NS(download_file=AsyncMock(return_value=data))
+    sender = NS(send_animation=AsyncMock(return_value=NS(message_id=7)),
+                send_photo=AsyncMock(),send=AsyncMock())
+    sent = await _send_attach(wire,client,sender,"H",thread_id=2,chat_id=-100)
+    assert sent.message_id==7
+    client.download_file.assert_awaited_once_with("https://v2.oneme.ru/animation.mp4")
+    sender.send_animation.assert_awaited_once_with(data,caption="H",filename="animation.mp4",
+                                                    message_thread_id=2,chat_id=-100)
+    sender.send_photo.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_max_gif_uses_original_gif_if_mp4_unavailable():
+    from types import SimpleNamespace as NS
+    client=NS(download_file=AsyncMock(side_effect=[None,b"GIF89a-content"]))
+    sender=NS(send_animation=AsyncMock(return_value=NS(message_id=7)),send_photo=AsyncMock())
+    await _send_attach({"_type":"PHOTO","gif":True,
+        "mp4Url":"https://v2.oneme.ru/animation","baseUrl":"https://i.oneme.ru/original"},
+        client,sender,"H")
+    assert sender.send_animation.await_args.kwargs["filename"]=="animation.gif"
+    sender.send_photo.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_max_gif_preview_only_is_not_acknowledged_as_photo():
+    from types import SimpleNamespace as NS
+    client=NS(download_file=AsyncMock(return_value=b"\xff\xd8\xffposter"))
+    sender=NS(send_animation=AsyncMock(),send_photo=AsyncMock(),send=AsyncMock())
+    result=await _send_attach({"_type":"PHOTO","gif":True,"baseUrl":"https://i.oneme.ru/poster"},
+                              client,sender,"H")
+    assert result is None
+    sender.send_photo.assert_not_awaited()
+    sender.send_animation.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_animated_photo_cannot_be_flattened_in_album():
+    from types import SimpleNamespace as NS
+    from app.max_listener import _try_send_media_group
+    client=NS(download_file=AsyncMock())
+    sender=NS(send_media_group=AsyncMock())
+    result=await _try_send_media_group(
+        [{"_type":"PHOTO","gif":True,"mp4Url":"https://v2.oneme.ru/animation"},
+         {"_type":"PHOTO","baseUrl":"https://i.oneme.ru/photo"}],
+        client,sender,"H",2,NS(chat_id=42,message_id="5"),-100)
+    assert result is None
+    client.download_file.assert_not_awaited()
+    sender.send_media_group.assert_not_awaited()

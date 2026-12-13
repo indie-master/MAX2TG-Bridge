@@ -89,6 +89,38 @@ def _extract_photo_url(attach: dict) -> str | None:
     return attach.get("baseUrl") or attach.get("url")
 
 
+def _is_animated_photo(attach: dict) -> bool:
+    # MAX represents GIFs as PHOTO with a still baseUrl and a playable
+    # mp4Url. PyMax CamelModel retains these additional wire fields.
+    return attach.get("gif") is True or any(
+        isinstance(attach.get(k), str) and bool(attach[k])
+        for k in ("mp4Url", "mp4_url")
+    )
+
+
+async def _send_animated_photo(attach, client, sender, caption, thread_id, chat_id):
+    # Prefer the server-provided animation, never silently send its poster.
+    urls = dict.fromkeys(u for u in (attach.get("mp4Url"), attach.get("mp4_url"),
+                        attach.get("baseUrl"), attach.get("url"))
+                        if isinstance(u, str) and u)
+    for url in urls:
+        data = await client.download_file(url)
+        if not data:
+            continue
+        if data[:6] in (b"GIF87a", b"GIF89a"):
+            filename = "animation.gif"
+        elif data[4:8] == b"ftyp":
+            filename = "animation.mp4"
+        else:
+            continue
+        # No second send after an ambiguous Telegram response. The caller
+        # retains the durable outbox row when delivery is not confirmed.
+        return await sender.send_animation(data, caption=caption, filename=filename,
+                                           message_thread_id=thread_id, chat_id=chat_id)
+    log.warning("MAX animated PHOTO: playable original unavailable; not forwarding still preview")
+    return None
+
+
 def _extract_file_url(attach: dict) -> str | None:
     """Extract download URL for a FILE attachment (url field takes priority)."""
     url = attach.get("url")
@@ -135,6 +167,8 @@ async def _try_send_media_group(
         items: list[tuple[str, bytes, str]] = []
         for index, attach in enumerate(attaches):
             if attach.get("_type") == "PHOTO":
+                if _is_animated_photo(attach):
+                    return None  # animated photos require sendAnimation, not an album photo
                 url = _extract_photo_url(attach)
                 data = await client.download_file(url) if url else None
                 if not data:
@@ -271,6 +305,8 @@ async def _send_attach(
                                   header_text, thread_id=thread_id, msg=msg, chat_id=chat_id)
 
     if atype == "PHOTO":
+        if _is_animated_photo(attach):
+            return await _send_animated_photo(attach, client, sender, header_text, thread_id, chat_id)
         url = _extract_photo_url(attach)
         if not url:
             log.warning("PHOTO attach has no URL: %s", attach)

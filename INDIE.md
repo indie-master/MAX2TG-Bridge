@@ -76,3 +76,7 @@ Represent compatible incoming MAX polls as native Telegram polls (single/multipl
 ## 1.0.0-rc.1
 
 Release candidate. See README, INSTALL, CONFIGURATION, UPGRADE, SECURITY and CHANGELOG. Automatic reverse deletion is deliberately outside this stable scope; `/rm` remains an explicit operation. Both architecture jobs must pass before publishing stable images.
+
+## 1.0.0-rc.2
+
+MAX animated PHOTO wire fields gif/mp4Url are preserved by PyMax CamelModel. Prefer playable MP4 or GIF; do not acknowledge a static poster as a delivered animation. Keep existing download allowlist/TLS checks. All other live-accepted paths unchanged. Reference for wire format: fighxy/Maxly MessageMapping.kt at 0b9dbc67db656f1b0c85a144b143f8e96379b1f4.

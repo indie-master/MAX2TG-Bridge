@@ -1,7 +1,7 @@
 services:
   max2tg:
     build: .
-    image: max2tg-bridge:1.0.0-rc.1
+    image: max2tg-bridge:1.0.0-rc.2
     restart: unless-stopped
     env_file: .env
     environment:

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.0-rc.2
+
+- MAX animated PHOTO: prefer the actual mp4Url or original GIF instead of the baseUrl poster. Do not flatten animations into static album images. Unavailable originals retain the delivery queue for retry.
+
 ## 1.0.0-rc.1
 
 Кандидат независимой версии MAX2TG Bridge на базе upstream v0.11.5.
