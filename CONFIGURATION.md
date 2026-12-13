@@ -1,42 +1,79 @@
 # Конфигурация
 
-Все параметры задаются в `.env` на хосте. После изменения:
+[README](README.md) · [Установка](INSTALL.md) · [Обновление](UPGRADE.md)
 
-```bash
-cd /opt/max2tg
-docker compose up -d --no-build --no-deps max2tg
+Файл `.env.example` служит шаблоном для новой установки. Не копируйте его поверх действующего `.env`. Переменные окружения процесса имеют приоритет при чтении Python; при интерполяции Compose переменная оболочки также имеет приоритет над `.env`.
+
+| Переменная | По умолчанию | Назначение |
+| --- | --- | --- |
+| `MAX2TG_VERSION` | `latest` | Тег образа GHCR; например `1.0.0`. Используется Compose, не Python. |
+| `TG_BOT_TOKEN` | Обязательно | Токен Telegram-бота. |
+| `TG_CHAT_ID` | Обязательно | ID основной приватной супергруппы с темами; отрицательное целое число. |
+| `TG_ALLOWED_USER_IDS` | Не задано | Числовые ID через запятую. Обязательно при включённых ответах. |
+| `TG_ALLOWED_USER_ID` | Не задано | Устаревший одиночный вариант ACL; используется, если множественный не задан. |
+| `REPLY_ENABLED` | `false` / `true`* | Включает обработку ответов и команд Telegram. |
+| `MAX_PYMAX_AUTH` | `qr` | Режим авторизации `qr` или `sms`. |
+| `MAX_PHONE` | Не задано | Обязателен в режиме SMS; международный формат. |
+| `MAX_2FA_PASSWORD` | Не задано | Пароль двухфакторной авторизации MAX, если требуется. |
+| `MAX_PYMAX_WORK_DIR` | `STATE_DIR/pymax` | Каталог сессии PyMax; в штатном Compose `/app/state/pymax`. |
+| `MAX_PYMAX_SESSION_NAME` | `pymax-qr.db` / `pymax-sms.db` | Имя файла сессии для выбранного режима. |
+| `MAX_ALLOW_INTERACTIVE_AUTH` | `0` в Compose | Только одноразовый запуск с `-it -e MAX_ALLOW_INTERACTIVE_AUTH=1`; не сохранять в `.env`. |
+| `MAX_CHAT_IDS` | Не задано | Включающий список ID MAX через запятую; без него обрабатываются все подходящие чаты. |
+| `MAX_IGNORE_CHAT_IDS` | Не задано | Исключающий список ID; имеет приоритет над включающим. |
+| `MAX_CHAT_ROUTES` | `{}` | JSON-объект: ID чата MAX → ID группы Telegram. |
+| `TG_PROXY` | Не задано | URL прокси; передаётся Telegram и PyMax. Поддержку конкретной схемы проверяйте для обоих клиентов. |
+| `STATE_DIR` | `state` | Каталог состояния; в штатном Compose `/app/state`. |
+| `LOG_DIR` | `logs` | Каталог журналов; в штатном Compose `/app/logs`. |
+| `DEBUG` | `false` | Подробные журналы; включать только на время диагностики. |
+| `MAX_DOWNLOAD_MB` | `50` | Лимит размера скачиваемых вложений; также лимит обработчика загрузок Telegram → MAX. |
+| `TG_UPLOAD_MB` | `50` | Лимит отправки файлов в Telegram; действуют дополнительные ограничения Bot API. |
+| `HEALTH_PORT` | Выключен / `8080`* | Внутренний HTTP `/health`: 200 при подключении MAX, иначе 503. Не публикуется наружу штатным Compose. |
+| `MAX_BACKFILL` | `false` | Догрузка истории в новый топик и команда `/catchup`. |
+| `MAX_BACKFILL_LIMIT` | `20` | Число сообщений для догрузки, максимум 200. |
+| `MAX_CATCHUP` | `false` | Получать пропущенные сообщения привязанных чатов после переподключения. |
+| `MAX_CATCHUP_LIMIT` | `50` | Число сообщений на чат за переподключение, максимум 200. |
+| `MAX_AUTO_ADD_CONTACTS` | `false` | Автоматическое добавление новых собеседников из личных диалогов. |
+| `MAX_ALLOW_MESSAGE_DELETE` | `false` | Разрешает `/rm` при настроенном ACL. |
+| `MAX_ALLOW_CHAT_DELETE` | `false` | Разрешает `/del_max` при настроенном ACL. |
+| `MAX_ALLOW_MESSAGE_EDIT` | `false` | Разрешает перенос текстовых правок Telegram → MAX при настроенном ACL. |
+| `SYNC_DELETE_MAX_TO_TG` | `false` | При событии удаления MAX удалять известные копии в текущем Telegram-топике; иначе уведомлять. |
+
+\* Шаблон включает ответы и healthcheck. В штатном Compose пути `STATE_DIR` и `LOG_DIR` задаются явно; интерактивная авторизация выключена.
+
+Для обычных логических настроек код принимает `1`, `true`, `yes` без учёта регистра. Флаги опасных операций и автоматического добавления контактов также принимают `on`; для предсказуемости используйте `true` или `false`. `MAX_ALLOW_INTERACTIVE_AUTH` принимает именно `1` и требует TTY. Числовые лимиты должны быть положительными; лимиты истории ограничены 200. Не задавайте `HEALTH_PORT=0`: для отключения удалите переменную.
+
+## Минимальный пример
+
+```dotenv
+MAX2TG_VERSION=latest
+MAX_PYMAX_AUTH=qr
+TG_BOT_TOKEN=YOUR_BOT_TOKEN
+TG_CHAT_ID=-1001234567890
+TG_ALLOWED_USER_IDS=123456789,987654321
+REPLY_ENABLED=true
+HEALTH_PORT=8080
+DEBUG=false
 ```
 
-| Переменная | Значение / назначение |
-| --- | --- |
-| TG_BOT_TOKEN | Обязательный токен Telegram-бота |
-| TG_CHAT_ID | Обязательный ID основной супергруппы |
-| TG_ALLOWED_USER_IDS | Числовые ID через запятую; обязательно при REPLY_ENABLED=true |
-| TG_ALLOWED_USER_ID | Устаревший одиночный вариант ACL |
-| REPLY_ENABLED | true в шаблоне; без параметра false |
-| MAX_PYMAX_AUTH | qr по умолчанию или sms |
-| MAX_PHONE | Номер при SMS-авторизации |
-| MAX_2FA_PASSWORD | Пароль MAX, если нужен |
-| MAX_PYMAX_WORK_DIR | По умолчанию state/pymax; в Compose /app/state/pymax |
-| MAX_PYMAX_SESSION_NAME | pymax-qr.db или pymax-sms.db |
-| MAX_CHAT_IDS | Список разрешённых MAX-чатов |
-| MAX_IGNORE_CHAT_IDS | Исключения; имеют приоритет |
-| MAX_CHAT_ROUTES | JSON: MAX chat ID → Telegram group ID |
-| TG_PROXY | Опциональный прокси; доступность для используемого MAX-транспорта тоже проверяй |
-| STATE_DIR, LOG_DIR | В Compose переопределены на /app/state и /app/logs |
-| MAX_DOWNLOAD_MB | 50 |
-| TG_UPLOAD_MB | 50, дополнительные лимиты Bot API могут быть ниже |
-| HEALTH_PORT | 8080 в шаблоне; если не задан, HTTP health выключен |
-| DEBUG | false; не включать постоянно |
-| MAX_BACKFILL | false; включение догрузки и /catchup |
-| MAX_BACKFILL_LIMIT | 20, максимум 200 |
-| MAX_CATCHUP | false; догрузка пропущенного при подключении |
-| MAX_CATCHUP_LIMIT | 50, максимум 200 |
-| MAX_AUTO_ADD_CONTACTS | false |
-| MAX_ALLOW_MESSAGE_DELETE | false; команда /rm |
-| MAX_ALLOW_CHAT_DELETE | false; команда /del_max |
-| MAX_ALLOW_MESSAGE_EDIT | false; правки текста TG → MAX |
-| SYNC_DELETE_MAX_TO_TG | false; удаление известных копий при событии MAX |
-| MAX_ALLOW_INTERACTIVE_AUTH | Не задавать в .env; только одноразовый `docker compose run -it -e ...=1` |
+## Маршрутизация и история
 
-Пример маршрутизации: `MAX_CHAT_ROUTES={"-123": -1001234567890}`. Не публикуй .env.
+```dotenv
+MAX_CHAT_ROUTES={"-123": -1001234567890, "-456": -1009876543210}
+MAX_CHAT_IDS=-123,-456,-789
+MAX_IGNORE_CHAT_IDS=-789
+MAX_BACKFILL=true
+MAX_BACKFILL_LIMIT=20
+MAX_CATCHUP=true
+MAX_CATCHUP_LIMIT=50
+```
+
+Маршруты указывают группу для новых чатов, существующими привязками управляют команды. При первом запуске catch-up устанавливает исходную отметку; это не автоматический импорт всей истории. `/catchup` повторно загружает историю и может создавать дубли.
+
+## Важные ограничения
+
+- При `REPLY_ENABLED=false` приложение не запускает обработчик команд Telegram.
+- При включённых ответах без списка разрешённых пользователей сервис останавливается в безопасном состоянии.
+- Обычный запуск не инициирует новую авторизацию. Для QR/SMS используйте отдельный интерактивный запуск из [INSTALL.md](INSTALL.md). В режиме QR код может быть отправлен в Telegram и записан в журнал; держите группу приватной.
+- `/del` удаляет топик, а не оригинал MAX. `/rm` и `/del_max` требуют своих разрешений. Не включайте их без необходимости.
+- Установленные лимиты файлов не отменяют внешних ограничений MAX и Telegram.
+- Для проверки выбранного тега используйте `docker compose config --images`; полный вывод `docker compose config` может содержать секреты.

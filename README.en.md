@@ -1,25 +1,59 @@
 # MAX2TG Bridge
 
-![MAX2TG Bridge — New Year](assets/banner-new-year.gif)
+![MAX2TG Bridge](assets/banner-new-year.gif)
 
-[Русский README](README.md) · [Installation](INSTALL.md) · [Configuration](CONFIGURATION.md) · [Changelog](CHANGELOG.md)
+A two-way bridge between MAX and Telegram. Each MAX conversation is mapped to a forum topic in a private Telegram supergroup. One MAX account is shared by the authorized Telegram users.
 
-An unofficial two-way MAX ↔ Telegram bridge using private forum topics, a Telegram bot, and one shared MAX account. Multiple authorized Telegram users are supported. SQLite retains message mappings, delivery queues and poll watches.
+[Русский README](README.md) · [Installation](INSTALL.md) · [Configuration](CONFIGURATION.md) · [Upgrade](UPGRADE.md) · [Troubleshooting](TROUBLESHOOTING.md)
 
-- Text, formatting, images, video, documents, albums, voice and round videos.
-- Reactions, replies, edits, history backfill, and reconnect catch-up.
-- Native Telegram copies of compatible MAX polls with a MAX-results refresh button; Telegram-origin polls with MAX vote notifications.
-- Static stickers as images and animated TGS/WebM stickers converted to GIF; format-specific fallbacks apply.
-- Explicit MAX-side deletion via `/rm`; opt-in MAX-to-Telegram deletion of known copies.
-- Saved-session-only normal startup. Interactive authentication is an explicit operator action.
+## Features
 
-The local Telegram tally is not the MAX tally. Bot-created Telegram poll copies must be non-anonymous to relay individual votes; the UI discloses this. MAX anonymity remains unchanged. Ordinary Telegram deletion events are unavailable to Bot API bots, so automatic reverse deletion is not provided. Delivery is not exactly-once; check limitations in the Russian README.
+- Automatic topic creation, pinned profile cards, routing to multiple Telegram groups, conversation list and binding by link, phone number or ID.
+- Text, supported formatting, photos, full videos, files, albums, voice and round videos; GIF and animated sticker conversions, custom emoji representations, contacts and locations where supported.
+- Replies, edits, reactions and read/delivery indications using persistent message mappings. History backfill, reconnect catch-up and suppression of the bridge's own echoes.
+- Compatible MAX polls as native Telegram polls, with a refresh button for authoritative MAX results and one shared-account vote. Telegram-origin ordinary polls can be created in MAX, with vote-change notifications.
+- SQLite delivery queues in both directions. Failed or ambiguous operations may still produce duplicates on retry; delivery is not exactly-once.
+- Saved-session-only normal startup, required Telegram user allowlist for replies, opt-in destructive actions, bounded downloads and animation conversion, health endpoint.
+- Published Linux amd64/arm64 Docker images; stable channel or pinned versions.
+
+A native Telegram poll's tally is local, not the MAX tally. Telegram copies must be non-anonymous to relay individual answers; the bot discloses this. MAX's original anonymity is unchanged. Normal Telegram deletion and read events are not available to the Bot API; use explicit commands where applicable.
+
+## Project history
+
+Based on [Aist/max2tg](https://github.com/Aist/max2tg) (the original bridge), [ircitdev/MAX2TG-Bridge](https://github.com/ircitdev/MAX2TG-Bridge) (forum topics and chat management), and [miharoot/MAX2TG-Bridge](https://github.com/miharoot/MAX2TG-Bridge) (PyMax, multiple groups, persistent queues, history, reactions and native voice).
+
+This fork adds explicit session authorization, mandatory ACL for replies, opt-in destructive actions, expanded media and poll support, delivery fixes, two-architecture CI and published stable images. The upstream projects use different transports and do not have identical command sets. The detailed [comparison](docs/UPSTREAM-COMPARISON.md) pins the reviewed source revisions and records what remains uncertain.
 
 ## Install
 
-Create a private Telegram forum supergroup, make the bot an administrator with topic management rights, configure `.env`, pull the published runtime image, explicitly authenticate MAX in a terminal, then start Compose. Follow [INSTALL.md](INSTALL.md) for precise commands and [UPGRADE.md](UPGRADE.md) for backups.
+Create a private Telegram forum supergroup and a bot via [BotFather](https://t.me/BotFather). Give the bot administrator rights to manage topics, send messages and, only if needed, delete messages. Disable anonymous administrator mode for allowed users. Linux amd64/arm64, Docker Engine with Compose v2 and Git are required.
 
-Version 1.0.0 is the first independent stable release. GHCR is the default installation method; local source builds are optional. Offline compatibility tests passed on amd64 and arm64; see [release acceptance](docs/RELEASE-ACCEPTANCE.md).
+```bash
+git clone --branch main https://github.com/indie-master/MAX2TG-Bridge.git /opt/max2tg
+cd /opt/max2tg
+umask 077
+cp .env.example .env
+mkdir -p state logs
+chmod 700 state logs
+nano .env
+```
+
+Set `TG_BOT_TOKEN`, `TG_CHAT_ID`, `TG_ALLOWED_USER_IDS`, and select QR or SMS authentication. Follow [INSTALL.md](INSTALL.md) for all settings. For first authorization:
+
+```bash
+docker compose pull max2tg
+docker compose stop max2tg
+docker compose run --rm -it --no-deps --pull never -e MAX_ALLOW_INTERACTIVE_AUTH=1 max2tg
+```
+
+Stop the interactive instance with Ctrl+C after the session is saved. Start the regular service:
+
+```bash
+docker compose up -d --pull never --wait --wait-timeout 120 max2tg
+docker compose ps
+```
+
+Never run two instances using the same MAX session or Telegram bot. Test delivery in both directions.
 
 ## Update
 
@@ -28,8 +62,37 @@ cd /opt/max2tg
 docker compose pull max2tg && docker compose up -d --pull never --wait --wait-timeout 120 max2tg
 ```
 
-The default image tag is `latest` (stable releases only). Set `MAX2TG_VERSION=1.0.0` in `.env` or set the exact tag in `image:` to pin a release. Pulling alone does not recreate the running container. Preserve `.env`, `state/`, `logs/` and the Compose project name. See [UPGRADE.md](UPGRADE.md) for the one-time migration from local images, backup and rollback. [Published images](https://github.com/indie-master/MAX2TG-Bridge/pkgs/container/max2tg-bridge).
+Set `MAX2TG_VERSION=latest` for the latest stable image, or `MAX2TG_VERSION=1.0.0` to pin a release. Pull alone does not recreate a container. Preserve `.env`, `state/`, `logs/` and the Compose project name; see [UPGRADE.md](UPGRADE.md) for stopped-service backups, migration and rollback.
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `/help` | Help |
+| `/list` | Known MAX chats (default Telegram group only) |
+| `/bind <chat_id or URL> [title]` | Bind a MAX chat to a topic |
+| `/add <link, phone or ID>` | Open/join and bind a chat or contact |
+| `/profile`, `/intro` | Profile details and pinned card |
+| `/contact` | Add contact in a direct-chat topic |
+| `/read` | Mark MAX conversation read |
+| `/catchup` | Fetch recent history; requires MAX_BACKFILL |
+| `/poll`, `/vote 1 3` | Refresh MAX results / vote on a text poll |
+| `/rm` | Delete mapped message, opt-in |
+| `/del [ID]` | Delete Telegram topic and unlink it |
+| `/del_max [chat_id]` | Leave/delete chat on MAX; opt-in, default group only |
+
+Commands and replies require `REPLY_ENABLED=true` and an authorized user. The [complete command and environment reference](README.md#команды-бота) is maintained in the Russian README; [CONFIGURATION.md](CONFIGURATION.md) explains defaults and examples. The template includes `REPLY_ENABLED=true` and `HEALTH_PORT=8080`, while the application defaults are disabled if omitted.
+
+## Implementation and limits
+
+Python 3.12, PyMax 2.5.0, python-telegram-bot 22.8, SQLite, ffmpeg and librlottie. Topic mappings live in `state/topics.json`, persistent queues in `state/outbox.db`, and authorization in `state/pymax/`. Back up the entire state directory with the service stopped.
+
+Offline tests and native Docker builds run on amd64 and arm64: [CI](https://github.com/indie-master/MAX2TG-Bridge/actions). See [CHANGELOG](CHANGELOG.md) and [release acceptance](docs/RELEASE-ACCEPTANCE.md). Source builds are available through `docker build --target test .` and `docker build --target runtime -t max2tg-bridge:local .`.
+
+The MAX protocol is unofficial and may change. Media fallbacks are not full format parity. Keep account tokens, session databases, QR codes and conversation logs private. No live call bridging is provided. See [SECURITY.md](SECURITY.md).
 
 ## Credits and license
 
-Maintained by [indie-master](https://github.com/indie-master), based on [miharoot/MAX2TG-Bridge](https://github.com/miharoot/MAX2TG-Bridge), [ircitdev/MAX2TG-Bridge](https://github.com/ircitdev/MAX2TG-Bridge) and [Aist/max2tg](https://github.com/Aist/max2tg), with contributions retained in Git history, and using [PyMax](https://github.com/MaxApiTeam/PyMax). [Contributors](https://github.com/indie-master/MAX2TG-Bridge/graphs/contributors). [MIT license](LICENSE).
+Maintained by [indie-master](https://github.com/indie-master). Thanks to Aist, ircitdev, miharoot, [Pmmlabs](https://github.com/Pmmlabs), the [contributors](https://github.com/indie-master/MAX2TG-Bridge/graphs/contributors) and [PyMax](https://github.com/MaxApiTeam/PyMax). Attribution and automated contributions remain in Git history.
+
+[MIT license](LICENSE). Unofficial software, provided without warranty.
