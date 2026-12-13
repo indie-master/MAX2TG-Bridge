@@ -64,3 +64,7 @@ GIF conversion verifies multiple frames; the 256px/15fps conversion is intention
 ## dev.3
 
 Use read-only GET_POLL_UPDATES (306) for poll watches rather than treating MSG_GET as live tally. Report total even when MAX hides per-answer counts; do not infer missing votes. Anonymous identity fields are discarded, and the previous anonymity flag is retained. Telegram-origin /poll registers monitoring and reports results instead of attempting to edit an independent Telegram poll. GIF sticker bytes go through PyMax Photo (GIF MIME) instead of File; actual animation playback and live poll response schema remain acceptance gates. Native voice and text paths unchanged.
+
+### dev.4 deletion pilot
+
+`SYNC_DELETE_MAX_TO_TG=true` mirrors explicit MAX delete events for persisted pairs in the currently bound Telegram topic. Default is notification-only. Bot API rights and deletion age limits apply; batches above 100 MAX IDs remain notification-only. `/rm` with `MAX_ALLOW_MESSAGE_DELETE=true` collects mapped copies before clearing mappings. Ordinary Telegram delete events are not available in Bot API. This pilot does not yet include MTProto, durable deletion retries, or retrospective album-part mapping. These limitations must not be advertised as full automatic two-way deletion.

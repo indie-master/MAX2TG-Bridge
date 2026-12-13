@@ -47,7 +47,7 @@ def _setup(pair=(MAX_CHAT, MAX_MSG), result=(True, True, ""), copies=(55, 56)):
     max_client.delete_message = AsyncMock(return_value=result)
     max_client.tg_messages_for = AsyncMock(return_value=list(copies))
     ctx = _make_context(max_client=max_client, topic_store=_make_topic_store({10: MAX_CHAT}))
-    ctx.bot.delete_message = AsyncMock()
+    ctx.bot.delete_message = AsyncMock(return_value=True)
     ctx.bot.send_message = AsyncMock()
     return ctx, max_client
 
@@ -149,4 +149,26 @@ class TestPyMaxClientDelete:
 
         assert await client.delete_message(MAX_CHAT, MAX_MSG) == (False, True, "Нельзя удалить")
         assert await client.max_message_pair(DEFAULT_TG_CHAT_ID, 55) == (MAX_CHAT, MAX_MSG)
+        await client.outbox.close()
+
+
+async def test_copies_are_collected_before_max_forgets_mapping():
+    ctx, client = _setup()
+    async def erase(*args):
+        client.tg_messages_for.return_value = []
+        return True, True, ""
+    client.delete_message.side_effect = erase
+    await _cmd_rm(_rm_update(), ctx)
+    assert _deleted(ctx)==[55,56,90]
+
+
+async def test_false_max_confirmation_keeps_mapping():
+    client = await TestPyMaxClientDelete()._client(sent_by_bridge=True)
+    client._deleting = set()
+    client._client.delete_message.return_value = False
+    try:
+        assert not (await client.delete_message(MAX_CHAT, MAX_MSG))[0]
+        assert not client.is_own_deletion(MAX_CHAT,MAX_MSG)
+        assert await client.max_message_pair(DEFAULT_TG_CHAT_ID,55)==(MAX_CHAT,MAX_MSG)
+    finally:
         await client.outbox.close()

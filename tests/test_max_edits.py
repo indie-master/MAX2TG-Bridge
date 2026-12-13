@@ -70,7 +70,7 @@ def _edited(**kw):
     return MaxMessage(**defaults)
 
 
-async def _setup(paired=True, topic=5):
+async def _setup(paired=True, topic=5, sync_delete=False):
     from app.max_listener import configure_pymax_client
     from tests.test_max_to_tg_outbox import _FakePyMaxClient
 
@@ -81,6 +81,9 @@ async def _setup(paired=True, topic=5):
     sender.edit_text_or_caption = AsyncMock(return_value=True)
     sender.send = AsyncMock(return_value=MagicMock(message_id=99))
     client = _FakePyMaxClient()
+    if sync_delete:
+        client.settings = SimpleNamespace(sync_delete_max_to_tg=True)
+        sender.topic_store.chat_for_topic.return_value=MAX_CHAT
     configure_pymax_client(client, sender)
     client.outbox = Outbox(":memory:")
     client.resolver.users[100000001] = "Иван Петров"
@@ -221,3 +224,37 @@ async def test_rm_marks_its_own_deletion():
     await client.delete_message(MAX_CHAT, MAX_MSG)
 
     assert client.is_own_deletion(MAX_CHAT, MAX_MSG)
+
+
+async def test_opt_in_max_deletion_removes_only_mapped_copies():
+    client,sender=await _setup(sync_delete=True)
+    sender.bot.delete_message=AsyncMock(return_value=True)
+    try:
+        await client.outbox.map_message(TG_CHAT,56,MAX_CHAT,MAX_MSG)
+        await client.outbox.map_message(TG_CHAT,57,MAX_CHAT,"other")
+        await client._on_delete_cb(MAX_CHAT,[MAX_MSG])
+        assert [x.kwargs["message_id"] for x in sender.bot.delete_message.await_args_list]==[55,56]
+        sender.send.assert_not_awaited()
+        assert await client.outbox.max_pair_for(TG_CHAT,55) is None
+        assert await client.outbox.max_pair_for(TG_CHAT,57) is not None
+    finally:
+        await client.outbox.close()
+
+
+async def test_opt_in_deletion_respects_changed_binding():
+    client,sender=await _setup(sync_delete=True)
+    sender.bot.delete_message=AsyncMock(return_value=True)
+    sender.topic_store.chat_for_topic.return_value=999
+    try:
+        await client._on_delete_cb(MAX_CHAT,[MAX_MSG])
+        sender.bot.delete_message.assert_not_awaited()
+    finally:
+        await client.outbox.close()
+
+
+async def test_delete_helper_already_removed_and_permission_failure():
+    from app.delete_sync import delete_copies
+    bot=MagicMock()
+    bot.delete_message=AsyncMock(side_effect=[
+        BadRequest("Message to delete not found"),BadRequest("Message can't be deleted")])
+    assert await delete_copies(bot,TG_CHAT,[55,56,56])==[56]

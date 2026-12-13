@@ -1635,16 +1635,24 @@ class PyMaxClient:
                 log.exception("Could not check whether MAX message %s is the bridge's",
                               message_id)
         try:
-            await asyncio.wait_for(
+            confirmed = await asyncio.wait_for(
                 self._client.delete_message(int(chat_id), [int(message_id)],
                                             for_me=not for_everyone),
                 timeout=USER_LOOKUP_TIMEOUT,
             )
+            if confirmed is not True:
+                if deleting is not None:
+                    deleting.discard((str(chat_id),str(message_id)))
+                return False, for_everyone, "MAX не подтвердил удаление"
         except asyncio.TimeoutError:
+            if deleting is not None:
+                deleting.discard((str(chat_id),str(message_id)))
             log.warning("MAX did not answer deleting message %s in chat %s in %ss",
                         message_id, chat_id, USER_LOOKUP_TIMEOUT)
             return False, for_everyone, "MAX не ответил"
         except Exception as exc:
+            if deleting is not None:
+                deleting.discard((str(chat_id),str(message_id)))
             log.warning("MAX refused deleting message %s in chat %s: %s",
                         message_id, chat_id, exc)
             return False, for_everyone, getattr(exc, "localized_message", None) or str(exc)

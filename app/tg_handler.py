@@ -2462,17 +2462,19 @@ async def _cmd_rm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "пересланные или доставленные начиная с версии 0.11.0.")
         return
 
+    # Read before delete_message clears the persistent mappings.
+    copies = await max_client.tg_messages_for(pair[0], pair[1], message.chat_id)
     ok, for_everyone, desc = await max_client.delete_message(pair[0], pair[1])
     if not ok:
         await message.reply_text(f"⚠️ MAX не удалил сообщение: {desc}")
         return
-    copies = await max_client.tg_messages_for(pair[0], pair[1], message.chat_id)
-    for tg_id in sorted({reply_id, *copies, message.message_id}):
-        try:
-            await context.bot.delete_message(chat_id=message.chat_id, message_id=tg_id)
-        except Exception:
-            log.warning("Could not delete Telegram message %s in %s", tg_id,
-                        message.chat_id, exc_info=True)
+    from app.delete_sync import delete_copies
+    failed = await delete_copies(context.bot,message.chat_id,
+                                 {reply_id,*copies,message.message_id})
+    if failed:
+        await context.bot.send_message(chat_id=message.chat_id,
+            message_thread_id=message.message_thread_id,
+            text="MAX удалил сообщение, но Telegram не удалил все копии.")
     if not for_everyone:
         # Said in the topic, since the message is gone from here either
         # way: in MAX the other side still sees it.

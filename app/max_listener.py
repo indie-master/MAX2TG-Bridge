@@ -10,6 +10,7 @@ from typing import Any
 
 from app import outbox
 from app.config import Settings
+from app.delete_sync import delete_copies
 from app.message_compat import (render_max_text, render_poll, poll_keyboard, coordinates,
                                 contact_details, inline_keyboard_text, max_keyboard_markup,
                                 sticker_asset)
@@ -1046,9 +1047,11 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
 
     @client.on_delete
     async def handle_delete(chat_id: Any, message_ids: list[str]):
-        """A message deleted in MAX is marked in its topic, not removed:
-        «🗑 удалено в MAX» goes in as a reply to its copy. One the bridge
-        deleted itself (/rm) is already gone from the topic."""
+        """Mirror explicit MAX deletions when enabled; otherwise notify."""
+        sync = getattr(_settings, "sync_delete_max_to_tg", False) is True
+        if sync and len(set(message_ids)) > 100:
+            log.warning("MAX bulk deletion exceeds automatic safety limit; retaining copies")
+            sync = False
         thread_id = sender.topic_store.get_topic(chat_id)
         if thread_id is None:
             return
@@ -1056,6 +1059,23 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
         for message_id in message_ids:
             if client.is_own_deletion(chat_id, message_id):
                 continue
+            if sync:
+                # A changed or missing binding must never delete in another group.
+                bound = sender.topic_store.chat_for_topic(int(tg_chat_id), thread_id)
+                if bound is None or str(bound) != str(chat_id):
+                    log.warning("MAX deletion skipped: Telegram topic binding changed")
+                    continue
+                copies = await client.outbox.tg_messages_for(chat_id,message_id,tg_chat_id)
+                if copies:
+                    failed = await delete_copies(sender.bot, tg_chat_id, copies)
+                    if not failed:
+                        # Keep mappings on partial failure; successful repeats are
+                        # idempotent and explicit not-found responses are accepted.
+                        await client.outbox.forget_message(chat_id,message_id)
+                        continue
+                    await sender.send("<i>🗑 Удалено в MAX; Telegram не удалил все копии.</i>",
+                                      message_thread_id=thread_id,chat_id=tg_chat_id)
+                    continue
             tg_id = await client.tg_reply_target(chat_id, message_id, tg_chat_id)
             if tg_id is None:
                 continue
