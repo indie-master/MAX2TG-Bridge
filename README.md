@@ -2,12 +2,14 @@
 
 # MAX2TG Bridge
 
+![MAX2TG Bridge — New Year](assets/banner-new-year.gif)
+
 **Два мессенджера. Единое пространство общения.**
 
 Двусторонний мост между MAX и Telegram через форум-топики.
 
 [![Release](https://img.shields.io/github/v/release/indie-master/MAX2TG-Bridge?label=release)](https://github.com/indie-master/MAX2TG-Bridge/releases)
-[![Release build](https://github.com/indie-master/MAX2TG-Bridge/actions/workflows/release-on-version-bump.yml/badge.svg?branch=main)](https://github.com/indie-master/MAX2TG-Bridge/actions/workflows/indie-compat-ci.yml)
+[![Release build](https://github.com/indie-master/MAX2TG-Bridge/actions/workflows/release-on-version-bump.yml/badge.svg?branch=main)](https://github.com/indie-master/MAX2TG-Bridge/actions/workflows/release-on-version-bump.yml)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](Dockerfile)
 [![Docker](https://img.shields.io/badge/Docker-amd64%20%2F%20arm64-2496ED?logo=docker&logoColor=white)](INSTALL.md)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -16,17 +18,13 @@
 
 </div>
 
-> **MAX2TG Bridge v1.0.0** — независимый стабильный релиз на базе upstream v0.11.5. Неофициальный проект, не связанный с владельцами MAX или Telegram.
+> **MAX2TG Bridge** — независимый проект на базе upstream v0.11.5. Неофициальный проект, не связанный с владельцами MAX или Telegram.
 
 ## Как это работает
 
-```mermaid
-flowchart LR
-    M[MAX] <-->|PyMax| B[MAX2TG Bridge]
-    B <-->|Telegram Bot API| T[Telegram]
-    B <--> S[(SQLite)]
-    T --> F[Форум-топики]
-```
+**MAX ↔ MAX2TG Bridge ↔ Telegram (форум-топики)**
+
+Мост подключается к MAX через PyMax, к Telegram через Bot API и хранит постоянное состояние в SQLite.
 
 Каждому чату MAX соответствует топик в приватной Telegram-супергруппе.
 Поддерживаются несколько разрешённых пользователей Telegram, маршрутизация в несколько групп и отправка от одного общего аккаунта MAX.
@@ -69,7 +67,18 @@ flowchart LR
 
 1. Создай бота через [@BotFather](https://t.me/BotFather), приватную супергруппу с темами и добавь туда бота администратором.
 2. Установи Docker Engine, Docker Compose v2 и Git.
-3. Следуй [INSTALL.md](INSTALL.md): настрой `.env`, один раз авторизуй MAX в терминале и запусти Compose.
+3. Следуй [INSTALL.md](INSTALL.md): скачай конфигурацию, настрой `.env`, получи готовый образ и один раз авторизуй MAX в терминале.
+
+## Обновление Docker
+
+```bash
+cd /opt/max2tg
+docker compose pull max2tg && docker compose up -d --pull never --wait --wait-timeout 120 max2tg
+```
+
+По умолчанию используется `latest` (последний стабильный релиз). Для фиксации версии укажи `MAX2TG_VERSION=1.0.0` в `.env` или точный тег в `image:`. `pull` не меняет выбранный тег и сам не пересоздаёт контейнер. Состояние и сессия сохраняются в `state/`.
+
+Для перехода со старого локального образа, резервного копирования и отката см. [UPGRADE.md](UPGRADE.md). Образы: [GHCR](https://github.com/indie-master/MAX2TG-Bridge/pkgs/container/max2tg-bridge).
 
 ## Команды
 

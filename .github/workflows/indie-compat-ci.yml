@@ -23,6 +23,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash -n scripts/upgrade.sh
+      - name: Verify registry Compose tag selection
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp .env.example .env
+          unset MAX2TG_VERSION
+          sed -i '/^MAX2TG_VERSION=/d' .env
+          test "$(docker compose config --images)" = ghcr.io/indie-master/max2tg-bridge:latest
+          printf '\nMAX2TG_VERSION=latest\n' >> .env
+          test "$(docker compose config --images)" = ghcr.io/indie-master/max2tg-bridge:latest
+          sed -i 's/^MAX2TG_VERSION=.*/MAX2TG_VERSION=1.0.0/' .env
+          test "$(docker compose config --images)" = ghcr.io/indie-master/max2tg-bridge:1.0.0
+          test "$(MAX2TG_VERSION=latest docker compose config --images)" = ghcr.io/indie-master/max2tg-bridge:latest
+          docker compose config --format json | jq -e '.services.max2tg | (has("build") | not) and (.volumes | map(.target) | sort == ["/app/logs", "/app/state"])'
+          rm .env
       - run: docker build --progress=plain --target test -t max2tg-compat-test .
       - run: docker build --progress=plain --target runtime -t max2tg-compat-runtime .
       - run: docker run --rm --network none max2tg-compat-runtime python -m pip check
