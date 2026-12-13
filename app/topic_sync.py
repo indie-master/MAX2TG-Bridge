@@ -15,6 +15,7 @@ KEY = "topic_sync_state"
 MODES = {"all", "private", "groups", "channels"}
 TTL = 300
 MAX_BATCH = 100
+JOB_TIMEOUT = 600
 
 
 def _authorized(update, context):
@@ -47,7 +48,7 @@ def _plan(snapshot, client, store, mode):
     planned = []
     for cid, chat in rows.items():
         kind = chat.get("type")
-        saved = cid == 0 or resolver.is_saved_messages(cid)
+        saved = cid == 0
         category = "saved" if saved else {"DIALOG": "private", "CHAT": "groups",
                                         "CHANNEL": "channels"}.get(kind)
         if category is None:
@@ -80,10 +81,17 @@ async def _fresh_plan(context, mode):
     client = context.bot_data.get("max_client")
     if client is None or not client.is_connected or client.resolver is None:
         raise ValueError("MAX not connected")
-    snapshot, complete = await client.refresh_chats()
+    snapshot, complete = await asyncio.wait_for(client.refresh_chats(strict=True), 40)
     if not complete or not isinstance(snapshot, dict):
         raise ValueError("incomplete MAX list")
-    return _plan(snapshot, client, context.bot_data["topic_store"], mode)
+    plan, counts = _plan(snapshot, client, context.bot_data["topic_store"], mode)
+    # Refresh the card metadata without treating omitted or stale cache entries
+    # as candidates. Preserve the known identity if the response omits it.
+    listed = set(snapshot["_listed_ids"])
+    for chat in snapshot.get("chats", []):
+        if isinstance(chat, dict) and chat.get("id") in listed:
+            client.resolver.remember_chat(chat)
+    return plan, counts
 
 
 def _keyboard(token):
@@ -158,7 +166,10 @@ async def callback(update, context):
         await query.answer("Синхронизация уже выполняется.")
         return
     state["running"] = True
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        log.warning("Topic sync confirmation could not be acknowledged")
     context.application.create_task(_run(query, context, state), update=update)
 
 
@@ -171,6 +182,7 @@ async def _run(query, context, state):
     markup = InlineKeyboardMarkup([[InlineKeyboardButton(
         "Остановить", callback_data=f"tsync:cancel:{state['token']}")]])
     reason = ""
+    deadline = time.monotonic() + JOB_TIMEOUT
     async def progress(text, keyboard=None):
         try:
             await query.edit_message_text(text, reply_markup=keyboard)
@@ -179,26 +191,31 @@ async def _run(query, context, state):
     try:
         await progress("Повторная проверка списка MAX…", markup)
         fresh, _ = await _fresh_plan(context, state["mode"])
-        fresh_routes = {(cid, tg) for cid, tg, _ in fresh}
+        fresh_routes = {(cid, tg): title for cid, tg, title in fresh}
         from app.tg_handler import post_topic_intro
         for index, (cid, target, title) in enumerate(state["plan"], 1):
-            if cancel.is_set() or not client.is_connected:
-                reason = "Остановлено."
+            if cancel.is_set() or not client.is_connected or time.monotonic() >= deadline:
+                reason = "Остановлено (отмена, отключение или лимит времени)."
                 break
             if (cid, target) not in fresh_routes:
                 counts["skipped"] += 1
                 continue
+            title = fresh_routes[(cid, target)]
             thread = None
+            intro = False
             try:
                 async with store.creation_lock:
                     if store.get_topic(cid) is not None:
                         counts["skipped"] += 1
                         continue
-                    if cancel.is_set():
+                    if cancel.is_set() or not client.is_connected:
                         reason = "Остановлено."
                         break
                     try:
-                        topic = await context.bot.create_forum_topic(chat_id=target, name=title)
+                        topic = await context.bot.create_forum_topic(
+                            chat_id=target, name=title, read_timeout=20,
+                            write_timeout=20, connect_timeout=10, pool_timeout=10,
+                        )
                     except RetryAfter as exc:
                         delay = exc.retry_after
                         delay = delay.total_seconds() if hasattr(delay, "total_seconds") else float(delay)
@@ -211,10 +228,18 @@ async def _run(query, context, state):
                             break
                         except asyncio.TimeoutError:
                             pass
-                        topic = await context.bot.create_forum_topic(chat_id=target, name=title)
+                        topic = await context.bot.create_forum_topic(
+                            chat_id=target, name=title, read_timeout=20,
+                            write_timeout=20, connect_timeout=10, pool_timeout=10,
+                        )
                     thread = topic.message_thread_id
-                    store.set_topic(cid, target, thread, title)
+                    if not store.set_topic(cid, target, thread, title):
+                        raise OSError("Topic mapping could not be persisted")
+                    intro = store.claim_initial_intro(cid, target, thread)
                     counts["created"] += 1
+            except RetryAfter:
+                reason = "Остановлено из-за повторного ограничения Telegram; повторите позже."
+                break
             except BadRequest:
                 counts["failed"] += 1
                 log.warning("Telegram rejected sync topic creation for chat %s", cid)
@@ -226,9 +251,10 @@ async def _run(query, context, state):
                 reason = "Неопределённый результат создания топика; проверьте группу перед повтором."
                 log.exception("Topic sync creation stopped")
                 break
-            if thread is not None:
+            if thread is not None and intro:
                 try:
-                    await asyncio.wait_for(post_topic_intro(context.bot, target, client, cid, thread), 30)
+                    if not await asyncio.wait_for(post_topic_intro(context.bot, target, client, cid, thread), 30):
+                        counts["card_failed"] += 1
                 except Exception:
                     counts["card_failed"] += 1
                     log.warning("Topic created but profile card did not complete", exc_info=True)

@@ -1382,7 +1382,7 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
         # First time we touch this chat → publish a pinned profile card so the
         # topic starts with context (avatar, name, etc.).
         new_topic = existing_thread is None and thread_id is not None
-        if new_topic:
+        if new_topic and sender.topic_store.claim_initial_intro(msg.chat_id, target_chat_id, thread_id):
             from app.tg_handler import post_topic_intro
             asyncio.create_task(post_topic_intro(
                 sender.bot, target_chat_id, client, msg.chat_id, thread_id,

@@ -1276,13 +1276,13 @@ async def _on_topic_media(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 async def post_topic_intro(bot, supergroup_id, max_client: PyMaxClient,
                             max_chat_id, thread_id: int, *,
-                            pin: bool = True) -> None:
+                            pin: bool = True) -> bool:
     """Publish a profile/info card as the first message of a topic, then pin
     it. Called when a topic is freshly created (either auto on first
     incoming message or manually via /bind)."""
     resolver = getattr(max_client, "resolver", None)
     if resolver is None:
-        return
+        return False
 
     is_dm = resolver.is_dm(max_chat_id)
 
@@ -1300,7 +1300,7 @@ async def post_topic_intro(bot, supergroup_id, max_client: PyMaxClient,
             )
         except Exception:
             log.exception("post_topic_intro: send_message failed")
-            return
+            return False
         if pin and sent is not None:
             try:
                 await bot.pin_chat_message(chat_id=int(supergroup_id),
@@ -1309,12 +1309,13 @@ async def post_topic_intro(bot, supergroup_id, max_client: PyMaxClient,
             except Exception:
                 log.warning("post_topic_intro: could not pin the card in topic %s",
                             thread_id)
-        return
+                return False
+        return sent is not None
 
     if is_dm:
         peer_id = _peer_id_in_dm(resolver, max_chat_id)
         if peer_id is None:
-            return
+            return False
         contact = resolver.contacts_raw.get(peer_id)
         if contact is None:
             try:
@@ -1391,7 +1392,7 @@ async def post_topic_intro(bot, supergroup_id, max_client: PyMaxClient,
             )
         except Exception:
             log.exception("post_topic_intro: send_message failed")
-            return
+            return False
 
     if pin and sent is not None:
         try:
@@ -1402,6 +1403,8 @@ async def post_topic_intro(bot, supergroup_id, max_client: PyMaxClient,
             )
         except Exception:
             log.exception("post_topic_intro: pin_chat_message failed")
+            return False
+    return sent is not None
 
 
 async def _cmd_bind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1485,6 +1488,7 @@ async def _cmd_bind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
         thread_id = topic.message_thread_id
         topic_store.set_topic(max_chat_id, int(target_chat_id), thread_id, title)
+        intro = topic_store.claim_initial_intro(max_chat_id, target_chat_id, thread_id)
     log.info("/bind: created topic thread=%s title=%r for max_chat_id=%s in tg_chat_id=%s",
              thread_id, title, max_chat_id, target_chat_id)
     await message.reply_text(
@@ -1494,10 +1498,11 @@ async def _cmd_bind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         parse_mode="HTML",
     )
     # Post & pin a profile card in the freshly-created topic.
-    asyncio.create_task(
-        post_topic_intro(context.bot, target_chat_id, max_client,
-                          max_chat_id, thread_id)
-    )
+    if intro:
+        asyncio.create_task(
+            post_topic_intro(context.bot, target_chat_id, max_client,
+                              max_chat_id, thread_id)
+        )
     _backfill_new_topic(max_client, max_chat_id)
 
 
@@ -1794,6 +1799,7 @@ async def _cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
         thread_id = topic.message_thread_id
         topic_store.set_topic(chat_id, int(target_chat_id), thread_id, title)
+        intro = topic_store.claim_initial_intro(chat_id, target_chat_id, thread_id)
     log.info("/add: created topic thread=%s title=%r for max_chat_id=%s in tg_chat_id=%s",
              thread_id, title, chat_id, target_chat_id)
     await message.reply_text(
@@ -1801,10 +1807,11 @@ async def _cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         f"(thread_id=<code>{thread_id}</code>) в этой группе." + contact_line,
         parse_mode="HTML",
     )
-    asyncio.create_task(
-        post_topic_intro(context.bot, target_chat_id, max_client,
-                          chat_id, thread_id)
-    )
+    if intro:
+        asyncio.create_task(
+            post_topic_intro(context.bot, target_chat_id, max_client,
+                              chat_id, thread_id)
+        )
     _backfill_new_topic(max_client, chat_id)
 
 

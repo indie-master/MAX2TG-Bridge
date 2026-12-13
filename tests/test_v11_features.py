@@ -108,3 +108,109 @@ def test_channel_header_and_profile_link():
     assert _message_header(msg,resolver,settings,"<Name>","Group",False) == '💬 <b><a href="https://web.max.ru/u/abc">&lt;Name&gt;</a></b>'
     msg.sender_id = None
     assert _message_header(msg,resolver,settings,"None","Channel",False) == "💬 <b>Channel</b>"
+
+@pytest.mark.asyncio
+async def test_sync_creates_only_confirmed_missing_topics(tmp_path):
+    from app.topic_sync import _run
+    import asyncio
+
+    client = make_client()
+    client.refresh_chats.return_value = (snapshot(), True)
+    store = TopicStore(str(tmp_path / "topics.json"))
+    store.set_topic(-1, -100333, 7, "Existing")
+    context = SimpleNamespace(bot=MagicMock(), bot_data={
+        "max_client": client, "topic_store": store,
+    })
+    context.bot.create_forum_topic = AsyncMock(side_effect=[
+        SimpleNamespace(message_thread_id=8), SimpleNamespace(message_thread_id=9)])
+    query = SimpleNamespace(edit_message_text=AsyncMock())
+    state = {"mode": "all", "plan": _plan(snapshot(), client, store, "all")[0],
+             "token": "test", "cancel": asyncio.Event()}
+    context.bot_data[KEY] = state
+    with patch("app.tg_handler.post_topic_intro", new=AsyncMock(return_value=True)) as intro:
+        await _run(query, context, state)
+    assert store.get_chat_id(-1) == -100333
+    assert store.get_chat_id(-2) == -100222
+    assert store.get_chat_id(0) == -100999
+    assert store.get_topic(-3) is None
+    assert intro.await_count == 2
+    assert KEY not in context.bot_data
+    assert TopicStore(str(tmp_path / "topics.json")).get_topic(-2) == 8
+
+
+@pytest.mark.asyncio
+async def test_sync_partial_refresh_does_not_create_topics(tmp_path):
+    from app.topic_sync import _run
+    import asyncio
+    client = make_client()
+    client.refresh_chats.return_value = (snapshot(), False)
+    store = TopicStore(str(tmp_path / "topics.json"))
+    context = SimpleNamespace(bot=MagicMock(), bot_data={"max_client": client, "topic_store": store})
+    context.bot.create_forum_topic = AsyncMock()
+    query = SimpleNamespace(edit_message_text=AsyncMock())
+    state = {"mode":"all","plan":[(-2,-100222,"Channel")],"token":"x","cancel":asyncio.Event()}
+    await _run(query, context, state)
+    context.bot.create_forum_topic.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sync_stops_after_ambiguous_creation(tmp_path):
+    from app.topic_sync import _run
+    import asyncio
+    client = make_client()
+    client.refresh_chats.return_value = (snapshot(), True)
+    store = TopicStore(str(tmp_path / "topics.json"))
+    context = SimpleNamespace(bot=MagicMock(), bot_data={"max_client": client, "topic_store": store})
+    context.bot.create_forum_topic = AsyncMock(side_effect=TimeoutError)
+    query = SimpleNamespace(edit_message_text=AsyncMock())
+    state = {"mode":"all","plan":_plan(snapshot(),client,store,"all")[0],
+             "token":"x","cancel":asyncio.Event()}
+    await _run(query,context,state)
+    context.bot.create_forum_topic.assert_awaited_once()
+    assert "Неопределённый результат" in query.edit_message_text.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_sync_stops_after_failed_persistence(tmp_path):
+    from app.topic_sync import _run
+    import asyncio
+    client = make_client()
+    client.refresh_chats.return_value = (snapshot(), True)
+    store = TopicStore(str(tmp_path / "topics.json"))
+    context = SimpleNamespace(bot=MagicMock(), bot_data={"max_client":client,"topic_store":store})
+    context.bot.create_forum_topic = AsyncMock(return_value=SimpleNamespace(message_thread_id=9))
+    query = SimpleNamespace(edit_message_text=AsyncMock())
+    state = {"mode":"all","plan":_plan(snapshot(),client,store,"all")[0],
+             "token":"x","cancel":asyncio.Event()}
+    with patch.object(store,"_save",return_value=False):
+        await _run(query,context,state)
+    context.bot.create_forum_topic.assert_awaited_once()
+    assert store.get_topic(-2) == 9  # preserve in-memory binding for operator recovery
+
+
+@pytest.mark.asyncio
+async def test_shared_creation_lock_and_intro_claim(tmp_path):
+    import asyncio
+    store = TopicStore(str(tmp_path / "topics.json"))
+    with patch("app.tg_sender.Bot"):
+        sender = TelegramSender("dummy", "-100999", store)
+    sender._bot.create_forum_topic = AsyncMock(return_value=SimpleNamespace(message_thread_id=42))
+    async with store.creation_lock:
+        live = asyncio.create_task(sender.ensure_topic(-1, "Group"))
+        await asyncio.sleep(0)
+        sender._bot.create_forum_topic.assert_not_awaited()
+        store.set_topic(-1, -100999, 7, "Group")
+        assert store.claim_initial_intro(-1, -100999, 7)
+    assert await live == 7
+    sender._bot.create_forum_topic.assert_not_awaited()
+    assert not store.claim_initial_intro(-1, -100999, 7)
+
+
+@pytest.mark.asyncio
+async def test_strict_chat_pagination_rejects_stalled_marker():
+    from app.pymax_client import PyMaxClient
+    page = [SimpleNamespace(id=1, last_event_time=100)]
+    raw = SimpleNamespace(chats=[], fetch_chats=AsyncMock(return_value=page))
+    client = SimpleNamespace(MAX_CHAT_LIST_PAGES=3)
+    complete, ids = await PyMaxClient._fetch_all_chats(client, raw, strict=True)
+    assert not complete and ids == {1}
