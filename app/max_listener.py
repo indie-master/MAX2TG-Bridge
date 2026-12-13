@@ -248,9 +248,12 @@ async def _send_attach(
                 except Exception:
                     # Do not recreate an already sent poll if SQLite fails.
                     log.exception("Native poll delivered but its vote mapping could not be saved")
-                    await sender.send("Опрос доставлен, но связь голосования с MAX не сохранена. Голосуй в MAX.",
-                                      chat_id=chat_id,message_thread_id=thread_id,
-                                      reply_to_message_id=sent.message_id)
+                    try:
+                        await sender.send("Опрос доставлен, но связь голосования с MAX не сохранена. Голосуй в MAX.",
+                                          chat_id=chat_id,message_thread_id=thread_id,
+                                          reply_to_message_id=sent.message_id)
+                    except Exception:
+                        log.warning("Could not notify about native poll mapping failure")
                 return sent
         return await sender.send(f"{header_text}\n{render_poll(attach)}",
                                  message_thread_id=thread_id, chat_id=chat_id,

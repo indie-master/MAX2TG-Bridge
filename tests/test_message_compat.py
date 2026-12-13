@@ -110,6 +110,7 @@ async def test_poll_callback_acl_and_chat_binding():
     store.chat_for_topic.return_value=42
     client=MagicMock()
     client.max_message_pair=AsyncMock(return_value=(99,5))
+    client.outbox.native_poll_record=AsyncMock(return_value=None)
     client.fetch_poll=AsyncMock(return_value=POLL)
     client.vote_on_poll=AsyncMock(return_value=POLL)
     ctx=NS(bot_data={"allowed_user_ids":{11,22},"topic_store":store,"max_client":client},
@@ -346,8 +347,10 @@ async def test_failed_poll_delivery_stays_in_durable_outbox():
     client,sender=TestMaxReplyArrivesAsATelegramReply()._setup()
     try:
         sender.send=AsyncMock(return_value=None)
+        sender.send_native_max_poll=AsyncMock(return_value=None)
         msg=replace(_max_reply("117000000000000001"),link={},text="",attaches=[POLL])
         await client._on_message_cb(msg)
+        sender.send_native_max_poll.assert_awaited_once()
         assert await client.outbox.count()==1
         pending=await client.outbox.pending()
         assert pending[0].payload["attaches"][0]["pollId"]==9

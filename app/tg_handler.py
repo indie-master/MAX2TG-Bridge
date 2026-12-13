@@ -1029,6 +1029,11 @@ async def _poll_action(update, context, *, refresh=False, answer_id=None):
             await respond("Мониторинг включён.\n"+render_poll(fresh, instruction=False))
             return
         if not refresh:
+            if not query and isinstance(getattr(getattr(message,"reply_to_message",None),"poll",None),Poll):
+                native=await client.outbox.native_poll_record(tc=tg_chat_id,tm=reply_id)
+                if isinstance(native,dict):
+                    await respond("Голосуй непосредственно в опросе Telegram. Для результатов MAX нажми кнопку.")
+                    return
             if answer_id is not None:
                 if poll_flags(poll) & (2|8):
                     raise ValueError("Используй /vote для выбора вариантов открытого опроса.")
