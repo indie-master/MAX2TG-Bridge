@@ -83,11 +83,34 @@ jobs:
             test "$(git rev-list -n 1 "$tag")" = "$GITHUB_SHA"
           fi
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker buildx imagetools create -t "$IMAGE:$VERSION" \
-            "$IMAGE:$GITHUB_SHA-amd64" "$IMAGE:$GITHUB_SHA-arm64"
+          # Never rewrite a published version, even on a workflow rerun.
+          if manifest="$(docker buildx imagetools inspect --raw "$IMAGE:$VERSION" 2>manifest-error.txt)"; then
+            if ! git rev-parse --verify "refs/tags/$tag" >/dev/null 2>&1; then
+              echo "Version image exists without a Git tag; manual verification required." >&2
+              exit 1
+            fi
+          else
+            # Only a missing manifest permits first publication; registry/auth failures fail closed.
+            if ! grep -Eiq 'manifest unknown|not found' manifest-error.txt; then
+              cat manifest-error.txt >&2
+              exit 1
+            fi
+            if git rev-parse --verify "refs/tags/$tag" >/dev/null 2>&1; then
+              echo "Existing release tag has no registry manifest; manual recovery required." >&2
+              exit 1
+            fi
+            docker buildx imagetools create -t "$IMAGE:$VERSION" \
+              "$IMAGE:$GITHUB_SHA-amd64" "$IMAGE:$GITHUB_SHA-arm64"
+          fi
           docker buildx imagetools inspect "$IMAGE:$VERSION"
+          if ! docker buildx imagetools inspect "$IMAGE:sha-$GITHUB_SHA" >/dev/null 2>&1; then
+            docker buildx imagetools create -t "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:$VERSION"
+          fi
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" --target "$GITHUB_SHA" \
               --title "MAX2TG Bridge $tag" --notes-file CHANGELOG.md
           fi
-          docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$VERSION"
+          # Do not let a rerun of an older release move the stable channel backwards.
+          if [[ "$(gh release view --json tagName --jq .tagName)" == "$tag" ]]; then
+            docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$VERSION"
+          fi
