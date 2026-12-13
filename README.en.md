@@ -1,5 +1,7 @@
 # MAX2TG Bridge
 
+![MAX2TG Bridge — New Year](assets/banner-new-year.gif)
+
 [Русский README](README.md) · [Installation](INSTALL.md) · [Configuration](CONFIGURATION.md) · [Changelog](CHANGELOG.md)
 
 An unofficial two-way MAX ↔ Telegram bridge using private forum topics, a Telegram bot, and one shared MAX account. Multiple authorized Telegram users are supported. SQLite retains message mappings, delivery queues and poll watches.
