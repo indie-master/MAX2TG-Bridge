@@ -80,3 +80,7 @@ Release candidate. See README, INSTALL, CONFIGURATION, UPGRADE, SECURITY and CHA
 ## 1.0.0-rc.2
 
 MAX animated PHOTO wire fields gif/mp4Url are preserved by PyMax CamelModel. Prefer playable MP4 or GIF; do not acknowledge a static poster as a delivered animation. Keep existing download allowlist/TLS checks. All other live-accepted paths unchanged. Reference for wire format: fighxy/Maxly MessageMapping.kt at 0b9dbc67db656f1b0c85a144b143f8e96379b1f4.
+
+## 1.0.0
+
+Stable release based on accepted RC2. No functional changes after RC2 acceptance. See docs/RELEASE-ACCEPTANCE.md for evidence. Original upstream history and MIT license retained.

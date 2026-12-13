@@ -17,7 +17,7 @@ The local Telegram tally is not the MAX tally. Bot-created Telegram poll copies 
 
 Create a private Telegram forum supergroup, make the bot an administrator with topic management rights, configure `.env`, build the runtime image, explicitly authenticate MAX in a terminal, then start Compose. Follow [INSTALL.md](INSTALL.md) for precise commands and [UPGRADE.md](UPGRADE.md) for backups.
 
-Current branch is a release candidate. Stable image tags are available only after successful release publication. Docker builds are intended for amd64 and arm64.
+Version 1.0.0 is the first independent stable release. Build from source or use the corresponding published GHCR image when available. Offline compatibility tests passed on amd64 and arm64; see [release acceptance](docs/RELEASE-ACCEPTANCE.md).
 
 ## Credits and license
 

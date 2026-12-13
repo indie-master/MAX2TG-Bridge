@@ -7,7 +7,7 @@
 Двусторонний мост между MAX и Telegram через форум-топики.
 
 [![Release](https://img.shields.io/github/v/release/indie-master/MAX2TG-Bridge?label=release)](https://github.com/indie-master/MAX2TG-Bridge/releases)
-[![CI](https://github.com/indie-master/MAX2TG-Bridge/actions/workflows/indie-compat-ci.yml/badge.svg?branch=feature%2Findie2-message-compat)](https://github.com/indie-master/MAX2TG-Bridge/actions/workflows/indie-compat-ci.yml)
+[![Release build](https://github.com/indie-master/MAX2TG-Bridge/actions/workflows/release-on-version-bump.yml/badge.svg?branch=main)](https://github.com/indie-master/MAX2TG-Bridge/actions/workflows/indie-compat-ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](Dockerfile)
 [![Docker](https://img.shields.io/badge/Docker-amd64%20%2F%20arm64-2496ED?logo=docker&logoColor=white)](INSTALL.md)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -16,7 +16,7 @@
 
 </div>
 
-> Текущий код этой ветки — кандидат `1.0.0-rc.2`. Стабильный релиз и опубликованные образы появятся после приёмки. Неофициальный проект, не связанный с владельцами MAX или Telegram.
+> **MAX2TG Bridge v1.0.0** — независимый стабильный релиз на базе upstream v0.11.5. Неофициальный проект, не связанный с владельцами MAX или Telegram.
 
 ## Как это работает
 
@@ -94,7 +94,7 @@ docker build --target runtime -t max2tg-bridge:local .
 ```
 
 Тестовый этап выполняется без сетевого доступа. [CI](https://github.com/indie-master/MAX2TG-Bridge/actions) проверяет тесты и зависимости.
-[CHANGELOG.md](CHANGELOG.md) описывает изменения версии.
+[CHANGELOG.md](CHANGELOG.md) описывает изменения версии. [Приёмка v1.0.0](docs/RELEASE-ACCEPTANCE.md) фиксирует реальные проверки и известные ограничения. История upstream доступна в [исходном changelog](https://github.com/indie-master/MAX2TG-Bridge/blob/87e0bcc092effc6121b9b2feca66aaa293f93836/CHANGELOG.md).
 
 ## Авторы и благодарности
 
