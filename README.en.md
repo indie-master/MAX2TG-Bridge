@@ -10,8 +10,9 @@ A two-way bridge between MAX and Telegram. Each MAX conversation is mapped to a 
 
 - Automatic topic creation, pinned profile cards, routing to multiple Telegram groups, conversation list and binding by link, phone number or ID.
 - Text, supported formatting, photos, full videos, files, albums, voice and round videos; GIF and animated sticker conversions, custom emoji representations, contacts and locations where supported.
-- Replies, edits, reactions and read/delivery indications using persistent message mappings. History backfill, reconnect catch-up and suppression of the bridge's own echoes.
+- Replies, forwards, quotes, edits, reactions and read/delivery indications using persistent message mappings. Service and call-status notices, history backfill, reconnect catch-up, recreation of deleted topics and suppression of the bridge's own echoes.
 - Compatible MAX polls as native Telegram polls, with a refresh button for authoritative MAX results and one shared-account vote. Telegram-origin ordinary polls can be created in MAX, with vote-change notifications.
+- Native incoming locations and contacts where data is available; outgoing Telegram locations, contacts and dice results use text representations.
 - SQLite delivery queues in both directions. Failed or ambiguous operations may still produce duplicates on retry; delivery is not exactly-once.
 - Saved-session-only normal startup, required Telegram user allowlist for replies, opt-in destructive actions, bounded downloads and animation conversion, health endpoint.
 - Published Linux amd64/arm64 Docker images; stable channel or pinned versions.
@@ -22,7 +23,7 @@ A native Telegram poll's tally is local, not the MAX tally. Telegram copies must
 
 Based on [Aist/max2tg](https://github.com/Aist/max2tg) (the original bridge), [ircitdev/MAX2TG-Bridge](https://github.com/ircitdev/MAX2TG-Bridge) (forum topics and chat management), and [miharoot/MAX2TG-Bridge](https://github.com/miharoot/MAX2TG-Bridge) (PyMax, multiple groups, persistent queues, history, reactions and native voice).
 
-This fork adds explicit session authorization, mandatory ACL for replies, opt-in destructive actions, expanded media and poll support, delivery fixes, two-architecture CI and published stable images. The upstream projects use different transports and do not have identical command sets. The detailed [comparison](docs/UPSTREAM-COMPARISON.md) pins the reviewed source revisions and records what remains uncertain.
+This fork adds explicit session authorization, mandatory ACL for replies, opt-in destructive actions, expanded media and poll support, delivery fixes, two-architecture CI and published stable images. Aist already creates native Telegram copies of ordinary MAX polls; this fork extends that behavior with vote relay, authoritative result refresh and monitoring. The upstream projects use different transports and do not have identical command sets. The detailed [comparison](docs/UPSTREAM-COMPARISON.md) pins the reviewed source revisions and records what remains uncertain.
 
 ## Install
 
@@ -87,7 +88,7 @@ Commands and replies require `REPLY_ENABLED=true` and an authorized user. The [c
 
 Python 3.12, PyMax 2.5.0, python-telegram-bot 22.8, SQLite, ffmpeg and librlottie. Topic mappings live in `state/topics.json`, persistent queues in `state/outbox.db`, and authorization in `state/pymax/`. Back up the entire state directory with the service stopped.
 
-Offline tests and native Docker builds run on amd64 and arm64: [CI](https://github.com/indie-master/MAX2TG-Bridge/actions). See [CHANGELOG](CHANGELOG.md) and [release acceptance](docs/RELEASE-ACCEPTANCE.md). Source builds are available through `docker build --target test .` and `docker build --target runtime -t max2tg-bridge:local .`.
+Offline tests and native Docker builds run on amd64 and arm64: [CI](https://github.com/indie-master/MAX2TG-Bridge/actions). See [CHANGELOG](CHANGELOG.md), [release acceptance](docs/RELEASE-ACCEPTANCE.md) and [contribution guidelines](CONTRIBUTING.md). Source builds are available through `docker build --target test .` and `docker build --target runtime -t max2tg-bridge:local .`.
 
 The MAX protocol is unofficial and may change. Media fallbacks are not full format parity. Keep account tokens, session databases, QR codes and conversation logs private. No live call bridging is provided. See [SECURITY.md](SECURITY.md).
 

@@ -19,7 +19,9 @@
 | История и `/catchup` | Не подтверждены | `/sync` создаёт топики | Есть | Есть; `/sync` отсутствует |
 | Ответы, правки, реакции по ID сообщения | Цитаты/ответ через кнопку | Цитаты | Есть | Есть; опасные правки по разрешению |
 | Голосовые TG → MAX | Вложения | OGG-файл | Нативные | Нативные, дополнительные пути восстановления |
-| Нативные опросы с голосованием | Не подтверждены | Не подтверждены | Не подтверждены | Есть, с ограничениями |
+| Опросы MAX и передача голосов в MAX | Нативная Telegram-копия без передачи голоса в MAX | Обработчик не найден | Обработчик не найден | Нативные/текстовые копии, передача голоса и обновление результатов |
+| Геолокация и контакты MAX → Telegram | Текст | Текст | Текст | Нативные вложения, текстовый fallback |
+| Анимация из MAX PHOTO | Статичное фото | Статичное фото | Статичное фото | Исходная MP4/GIF вместо превью |
 | Удаление известных копий по событию MAX | Не подтверждено | Не подтверждено | Уведомление | Опционально |
 | Ограничение пользователей | Не подтверждено | Один ID | Несколько ID | Несколько ID; обязательны для ответов |
 | Контейнеры | Docker | Docker | Docker | GHCR amd64/arm64, стабильный/фиксированный тег |
@@ -30,6 +32,27 @@
 - ircitdev: топики, карточки, команды `/bind`, `/add`, `/profile`, `/intro`, `/del`, `/help`; в актуальном HEAD есть `/sync` и собственный бинарный транспорт v10.
 - miharoot: PyMax, несколько групп, очередь SQLite, история, фильтрация эха, расширенный `/add`, `/list`, `/read`, `/catchup`, `/contact`, `/rm`, `/del_max`, реакции и привязки сообщений, нативная загрузка голоса, healthcheck, ограничения скачивания и повторные попытки подключения Telegram.
 - indie-master: явная авторизация и обязательный ACL, opt-in опасные действия, дополнительные медиа-форматы и обработка ошибок, опросы, анимации, расширенные тесты, публикация образов и документация эксплуатации.
+
+## Команды в проверенных версиях
+
+| Команда | Aist | ircitdev | miharoot | Этот форк |
+| --- | --- | --- | --- | --- |
+| `/cancel` | Есть | — | — | — |
+| `/bind`, `/add`, `/profile`, `/intro`, `/del`, `/help` | — | Есть | Есть | Есть |
+| `/sync` | — | Есть | — | — |
+| `/list`, `/catchup`, `/read`, `/contact` | — | — | Есть | Есть |
+| `/rm`, `/del_max` | — | — | Есть | По отдельным разрешениям |
+| `/vote`, `/poll` | — | — | — | Есть |
+
+Таблица составлена по регистрации обработчиков команд, а не только по README. Нативный опрос в Aist создаётся через `send_poll`, но обработчика ответов на опрос, передающего голос в MAX, в проверенной версии не найдено.
+
+### Проверенные участки исходного кода
+
+| Проект | Конфигурация и команды | Медиа и опросы |
+| --- | --- | --- |
+| Aist | [config.py](https://github.com/Aist/max2tg/blob/0451c0e1dd32f7bb80efe33f516dea79ea869279/app/config.py), [tg_handler.py](https://github.com/Aist/max2tg/blob/0451c0e1dd32f7bb80efe33f516dea79ea869279/app/tg_handler.py) | [max_listener.py](https://github.com/Aist/max2tg/blob/0451c0e1dd32f7bb80efe33f516dea79ea869279/app/max_listener.py), [tg_sender.py](https://github.com/Aist/max2tg/blob/0451c0e1dd32f7bb80efe33f516dea79ea869279/app/tg_sender.py) |
+| ircitdev | [config.py](https://github.com/ircitdev/MAX2TG-Bridge/blob/2ae31aef667b5136748d3edba7692eaf7ba30c34/app/config.py), [tg_handler.py](https://github.com/ircitdev/MAX2TG-Bridge/blob/2ae31aef667b5136748d3edba7692eaf7ba30c34/app/tg_handler.py) | [max_listener.py](https://github.com/ircitdev/MAX2TG-Bridge/blob/2ae31aef667b5136748d3edba7692eaf7ba30c34/app/max_listener.py), [tg_sender.py](https://github.com/ircitdev/MAX2TG-Bridge/blob/2ae31aef667b5136748d3edba7692eaf7ba30c34/app/tg_sender.py) |
+| miharoot | [config.py](https://github.com/miharoot/MAX2TG-Bridge/blob/3b934a3b7df328bbf0f1a773f7ef6748ab76155d/app/config.py), [tg_handler.py](https://github.com/miharoot/MAX2TG-Bridge/blob/3b934a3b7df328bbf0f1a773f7ef6748ab76155d/app/tg_handler.py) | [max_listener.py](https://github.com/miharoot/MAX2TG-Bridge/blob/3b934a3b7df328bbf0f1a773f7ef6748ab76155d/app/max_listener.py), [tg_sender.py](https://github.com/miharoot/MAX2TG-Bridge/blob/3b934a3b7df328bbf0f1a773f7ef6748ab76155d/app/tg_sender.py) |
 
 ## Что стоит предлагать предыдущим проектам
 
@@ -45,5 +68,16 @@
 | Небольшие независимые улучшения форматов и доставки | ircitdev / Aist | Адаптировать к их WebSocket и другой модели маршрутизации, не переносить PyMax целиком |
 
 Не переносить оформление README, собственные номера релизов, ссылки на пакеты indie-master или полный merge форка в upstream. Наличие подтверждённой реализации у получателя исключает соответствующее предложение. Данные живой приёмки относятся к версии этого форка, не к будущему порту на другую архитектуру.
+
+## Первые независимые порты
+
+На дату сравнения подготовлены два небольших изменения. Они используют актуальные ветки получателей, не требуют обновления этого форка и не содержат его релизной инфраструктуры.
+
+| Цель | Изменение | Проверки |
+| --- | --- | --- |
+| ircitdev | [PR #10: нативные контакты и геолокация](https://github.com/ircitdev/MAX2TG-Bridge/pull/10) | [219 тестов, 3 предупреждения](https://github.com/indie-master/MAX2TG-Bridge/actions/runs/49170436346) |
+| miharoot | [Ветка: анимация вместо статичного PHOTO](https://github.com/indie-master/MAX2TG-Bridge/tree/upstream/miharoot-preserve-animated-photo) | [97 тестов](https://github.com/indie-master/MAX2TG-Bridge/actions/runs/49170121405) |
+
+Второе изменение подготовлено, но отправка PR через интеграцию GitHub не была разрешена. Оба порта проверены автоматически без использования реальных аккаунтов.
 
 Для проверки функций в этом форке: [README](../README.md), [история изменений](../CHANGELOG.md), [приёмка](RELEASE-ACCEPTANCE.md).
