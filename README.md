@@ -2,6 +2,8 @@
 
 # MAX2TG Bridge
 
+![MAX2TG Bridge — New Year](assets/banner-new-year.gif)
+
 **Два мессенджера. Единое пространство общения.**
 
 Двусторонний мост между MAX и Telegram через форум-топики.
