@@ -2434,7 +2434,7 @@ class PyMaxClient:
         finally:
             await session.close()
 
-    async def _fetch_all_chats(self, pymax_client) -> tuple[bool, set]:
+    async def _fetch_all_chats(self, pymax_client, *, strict: bool = False) -> tuple[bool, set]:
         """Page through the complete MAX chat list before building the snapshot.
 
         PyMax's login/sync only returns a limited window of the most
@@ -2490,12 +2490,12 @@ class PyMaxClient:
             event_times = [t for t in event_times if t]
             oldest = min(event_times) if event_times else None
             if not oldest or oldest <= 0:
-                complete = True
+                complete = not strict
                 break
 
             next_marker = oldest - 1
             if marker is not None and next_marker >= marker:
-                complete = True   # marker isn't moving back: the end of the list
+                complete = not strict  # a stalled marker is not a proven end for bulk creation
                 break
             marker = next_marker
 
@@ -2508,7 +2508,7 @@ class PyMaxClient:
         contact = getattr(me, "contact", None)
         return getattr(contact, "id", None)
 
-    async def refresh_chats(self) -> tuple[dict | None, bool]:
+    async def refresh_chats(self, *, strict: bool = False) -> tuple[dict | None, bool]:
         """Ask MAX for the current chat list.
 
         Returns ``(snapshot, complete)``. ``complete`` is True only when
@@ -2519,7 +2519,8 @@ class PyMaxClient:
         """
         try:
             complete, listed = await asyncio.wait_for(
-                self._fetch_all_chats(self._client), CHAT_REFRESH_TIMEOUT,
+                (self._fetch_all_chats(self._client, strict=True) if strict
+                 else self._fetch_all_chats(self._client)), CHAT_REFRESH_TIMEOUT,
             )
             snapshot = self._build_snapshot(self._client)
             await self._add_configured_chats(snapshot)

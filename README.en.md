@@ -70,6 +70,7 @@ Set `MAX2TG_VERSION=latest` for the latest stable image, or `MAX2TG_VERSION=1.0.
 | Command | Purpose |
 | --- | --- |
 | `/help` | Help |
+| `/sync [all/private/groups/channels]` | Preview and confirm up to 100 missing topics (main group only; no history import) |
 | `/list` | Known MAX chats (default Telegram group only) |
 | `/bind <chat_id or URL> [title]` | Bind a MAX chat to a topic |
 | `/add <link, phone or ID>` | Open/join and bind a chat or contact |
@@ -83,6 +84,10 @@ Set `MAX2TG_VERSION=latest` for the latest stable image, or `MAX2TG_VERSION=1.0.
 | `/del_max [chat_id]` | Leave/delete chat on MAX; opt-in, default group only |
 
 Commands and replies require `REPLY_ENABLED=true` and an authorized user. The [complete command and environment reference](README.md#команды-бота) is maintained in the Russian README; [CONFIGURATION.md](CONFIGURATION.md) explains defaults and examples. The template includes `REPLY_ENABLED=true` and `HEALTH_PORT=8080`, while the application defaults are disabled if omitted.
+
+The `/sync` command previews missing topics from a fresh MAX listing; confirmation is restricted to the requesting authorized user in the main group and expires after five minutes. It respects filters and routing, creates at most 100 per run and does not import history. Cancellation stops further creation; existing mappings remain unchanged. After an ambiguous Telegram timeout, inspect the group before retrying.
+
+Optional settings: `TG_STATUS_CHAT_ID` (exclusive notification target), `TG_SENDER_PREFIX` (attribute outgoing text and media captions), `TG_COMPACT_HEADER` (shorter incoming headers), `TG_SENDER_PROFILE_LINKS` (validated MAX profile links). All are disabled or unset by default.
 
 ## Implementation and limits
 

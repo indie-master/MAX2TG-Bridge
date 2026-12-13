@@ -118,7 +118,8 @@ async def main():
 
     sender = TelegramSender(settings.tg_bot_token, settings.tg_chat_id, topic_store,
                             proxy_url=settings.tg_proxy, chat_routes=settings.chat_routes,
-                            max_upload_bytes=settings.tg_upload_mb * 1024 * 1024)
+                            max_upload_bytes=settings.tg_upload_mb * 1024 * 1024,
+                            status_chat_id=settings.tg_status_chat_id)
 
     client = create_pymax_client(settings, sender)
     log.info(

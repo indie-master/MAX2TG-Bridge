@@ -6,6 +6,7 @@ from dataclasses import fields as _dataclass_fields
 from dataclasses import replace as _dataclass_replace
 from datetime import datetime
 from html import escape
+from urllib.parse import urlsplit, urlunsplit
 from typing import Any
 
 from app import outbox
@@ -81,7 +82,27 @@ def _header(sender_label: str, chat_label: str, is_dm: bool,
         return "📱 <b>Вы (с телефона)</b>" if is_dm else f"📱 <b>Вы (с телефона)</b> в {chat_label}"
     if is_dm:
         return f"✉ <b>{sender_label}</b>"
-    return f"💬 <b>{chat_label}</b> | {sender_label}"
+    return f"💬 <b>{chat_label}</b> | {sender_label}" if sender_label else f"💬 <b>{chat_label}</b>"
+
+
+def _message_header(msg, resolver, settings, raw_sender, raw_chat, is_dm):
+    name = "" if msg.sender_id is None else escape(str(raw_sender))
+    chat = escape(str(raw_chat))
+    if getattr(settings, "tg_sender_profile_links", False) is True and name:
+        raw = resolver.contacts_raw.get(msg.sender_id) or {}
+        link = raw.get("link")
+        if isinstance(link, str):
+            try:
+                url = urlsplit(link)
+                if (url.scheme == "https" and url.netloc.lower() in {"max.ru", "web.max.ru"}
+                        and url.path.startswith("/u/") and len(url.path) > 3):
+                    name = f'<a href="{escape(urlunsplit(url._replace(netloc="web.max.ru")), quote=True)}">{name}</a>'
+            except ValueError:
+                pass
+    if (getattr(settings, "tg_compact_header", False) is True
+            and not is_dm and not msg.is_self and name):
+        return f"💬 <b>{name}</b>"
+    return _header(name, chat, is_dm, msg.is_self)
 
 
 def _extract_photo_url(attach: dict) -> str | None:
@@ -1086,9 +1107,9 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
             log.info("MAX edit of message %s in chat %s: no Telegram copy on file",
                      msg.message_id, msg.chat_id)
             return
-        raw_sender = await resolver.resolve_user(msg.sender_id)
-        header = _header(escape(raw_sender), escape(resolver.chat_name(msg.chat_id)),
-                         resolver.is_dm(msg.chat_id), msg.is_self)
+        raw_sender = await resolver.resolve_user(msg.sender_id) if msg.sender_id is not None else ""
+        header = _message_header(msg, resolver, _settings, raw_sender,
+                                 resolver.chat_name(msg.chat_id), resolver.is_dm(msg.chat_id))
         body = f"\n{render_max_text(msg.text, msg.raw)}" if msg.text else ""
         polls = [a for a in msg.attaches or [] if isinstance(a,dict) and a.get("_type")=="POLL"]
         if len(polls)==1:
@@ -1343,7 +1364,7 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
         # Telegram topic too.
         is_manual_self = msg.is_self
 
-        raw_sender = await resolver.resolve_user(msg.sender_id)
+        raw_sender = await resolver.resolve_user(msg.sender_id) if msg.sender_id is not None else ""
         is_dm = resolver.is_dm(msg.chat_id)
 
         # One forum topic per Max chat, in whichever Telegram group that chat
@@ -1361,16 +1382,14 @@ def configure_pymax_client(client: PyMaxClient, sender: TelegramSender):
         # First time we touch this chat → publish a pinned profile card so the
         # topic starts with context (avatar, name, etc.).
         new_topic = existing_thread is None and thread_id is not None
-        if new_topic:
+        if new_topic and sender.topic_store.claim_initial_intro(msg.chat_id, target_chat_id, thread_id):
             from app.tg_handler import post_topic_intro
             asyncio.create_task(post_topic_intro(
                 sender.bot, target_chat_id, client, msg.chat_id, thread_id,
             ))
         _maybe_add_contact(msg, is_dm, new_topic)
 
-        sender_label = escape(raw_sender)
-        chat_label = escape(raw_chat)
-        header_text = _header(sender_label, chat_label, is_dm, is_manual_self)
+        header_text = _message_header(msg, resolver, _settings, raw_sender, raw_chat, is_dm)
 
         last_message = None
 

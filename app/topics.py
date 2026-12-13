@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -30,6 +31,8 @@ class TopicStore:
 
     def __init__(self, path: str):
         self._path = path
+        self.creation_lock = asyncio.Lock()
+        self._intro_claims: dict[str, tuple[int, int]] = {}
         # str(max_chat_id) → {"tg_chat_id": int, "topic_id": int, "title": str}
         self._chats: dict[str, dict] = {}
         # (tg_chat_id, topic_id) → max_chat_id (original type)
@@ -54,7 +57,7 @@ class TopicStore:
             self._chats = {}
             self._by_topic = {}
 
-    def _save(self) -> None:
+    def _save(self) -> bool:
         directory = os.path.dirname(self._path) or "."
         os.makedirs(directory, exist_ok=True)
         fd, tmp_path = tempfile.mkstemp(dir=directory, suffix=".tmp")
@@ -62,10 +65,12 @@ class TopicStore:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump({"chats": self._chats}, f, ensure_ascii=False, indent=2)
             os.replace(tmp_path, self._path)
+            return True
         except Exception:
             log.exception("Failed to save topic store %s", self._path)
             if os.path.exists(tmp_path):
                 os.unlink(tmp_path)
+            return False
 
     def get_topic(self, max_chat_id: Any) -> int | None:
         rec = self._chats.get(str(max_chat_id))
@@ -84,14 +89,23 @@ class TopicStore:
         rec = self._chats.get(str(max_chat_id))
         return rec.get("title") if rec else None
 
-    def set_topic(self, max_chat_id: Any, tg_chat_id: int, topic_id: int, title: str) -> None:
+    def set_topic(self, max_chat_id: Any, tg_chat_id: int, topic_id: int, title: str) -> bool:
         self._chats[str(max_chat_id)] = {
             "tg_chat_id": int(tg_chat_id),
             "topic_id": int(topic_id),
             "title": title,
         }
         self._by_topic[(int(tg_chat_id), int(topic_id))] = max_chat_id
-        self._save()
+        return self._save()
+
+    def claim_initial_intro(self, max_chat_id: Any, tg_chat_id: int, topic_id: int) -> bool:
+        """Only one creator publishes the initial card; explicit /intro is independent."""
+        key = str(max_chat_id)
+        pair = (int(tg_chat_id), int(topic_id))
+        if self._intro_claims.get(key) == pair:
+            return False
+        self._intro_claims[key] = pair
+        return True
 
     def update_title(self, max_chat_id: Any, title: str) -> None:
         rec = self._chats.get(str(max_chat_id))
@@ -110,6 +124,7 @@ class TopicStore:
     def remove(self, max_chat_id: Any) -> tuple[int, int] | None:
         """Drop the mapping for a Max chat. Returns (tg_chat_id, topic_id), if any."""
         rec = self._chats.pop(str(max_chat_id), None)
+        self._intro_claims.pop(str(max_chat_id), None)
         if not rec:
             return None
         tid = rec.get("topic_id")

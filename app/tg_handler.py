@@ -25,6 +25,7 @@ from telegram.ext import (
 from telegram.request import HTTPXRequest
 
 from app import outbox
+from app import topic_sync
 from app.message_compat import (render_poll, poll_keyboard, poll_answers, poll_flags,
                                 poll_selection, standalone_custom_emoji,
                                 native_poll_vote_ids, native_poll_refresh_keyboard)
@@ -129,6 +130,24 @@ def _entities_to_max_elements(text: str, entities) -> list:
                 "attributes": {"url": e.url},
             })
     return elements
+
+
+def _attribute_sender(message, max_client, text: str, elements: list) -> tuple[str, list]:
+    if getattr(getattr(max_client, "settings", None), "tg_sender_prefix", False) is not True:
+        return text, elements
+    user = getattr(message, "from_user", None)
+    if user is None or getattr(user, "is_bot", False):
+        return text, elements
+    name = getattr(user, "full_name", None)
+    if not isinstance(name, str) or not name.strip():
+        return text, elements
+    name = " ".join(name.split())[:128]
+    if not name:
+        return text, elements
+    prefix = f"Telegram · {name}:" + ("\n\n" if text else "")
+    return prefix + text, [
+        {**element, "from": element["from"] + len(prefix)} for element in elements
+    ]
 
 
 def _parse_max_chat_id(s: str) -> int | None:
@@ -393,6 +412,7 @@ async def _on_topic_message(update: Update, context: ContextTypes.DEFAULT_TYPE, 
                 context.bot_data.get(MAX_UPLOAD_BYTES_KEY,DEFAULT_MAX_UPLOAD_BYTES),context.bot,
                 specs_override=[{"kind":"custom_emoji","custom_emoji_id":emoji_id}],caption_override=text)
     elements = _entities_to_max_elements(text, message.entities) if text_override is None else []
+    text, elements = _attribute_sender(message, max_client, text, elements)
     tg_chat_id = message.chat_id
     thread_id = message.message_thread_id
     reply_tg_message_id = _replied_tg_message_id(message)
@@ -831,6 +851,7 @@ async def _send_topic_media_messages(messages, max_chat_id, max_client, max_uplo
     caption_message = next((message for message in messages if message.caption), messages[0])
     caption = caption_override if caption_override is not None else (caption_message.caption or "")
     elements = [] if caption_override is not None else _entities_to_max_elements(caption, caption_message.caption_entities)
+    caption, elements = _attribute_sender(caption_message, max_client, caption, elements)
     tg_chat_id = caption_message.chat_id
     thread_id = caption_message.message_thread_id
     # An album answers whatever any of its parts answers.
@@ -1255,13 +1276,13 @@ async def _on_topic_media(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 async def post_topic_intro(bot, supergroup_id, max_client: PyMaxClient,
                             max_chat_id, thread_id: int, *,
-                            pin: bool = True) -> None:
+                            pin: bool = True) -> bool:
     """Publish a profile/info card as the first message of a topic, then pin
     it. Called when a topic is freshly created (either auto on first
     incoming message or manually via /bind)."""
     resolver = getattr(max_client, "resolver", None)
     if resolver is None:
-        return
+        return False
 
     is_dm = resolver.is_dm(max_chat_id)
 
@@ -1279,7 +1300,7 @@ async def post_topic_intro(bot, supergroup_id, max_client: PyMaxClient,
             )
         except Exception:
             log.exception("post_topic_intro: send_message failed")
-            return
+            return False
         if pin and sent is not None:
             try:
                 await bot.pin_chat_message(chat_id=int(supergroup_id),
@@ -1288,12 +1309,13 @@ async def post_topic_intro(bot, supergroup_id, max_client: PyMaxClient,
             except Exception:
                 log.warning("post_topic_intro: could not pin the card in topic %s",
                             thread_id)
-        return
+                return False
+        return sent is not None
 
     if is_dm:
         peer_id = _peer_id_in_dm(resolver, max_chat_id)
         if peer_id is None:
-            return
+            return False
         contact = resolver.contacts_raw.get(peer_id)
         if contact is None:
             try:
@@ -1370,7 +1392,7 @@ async def post_topic_intro(bot, supergroup_id, max_client: PyMaxClient,
             )
         except Exception:
             log.exception("post_topic_intro: send_message failed")
-            return
+            return False
 
     if pin and sent is not None:
         try:
@@ -1381,6 +1403,8 @@ async def post_topic_intro(bot, supergroup_id, max_client: PyMaxClient,
             )
         except Exception:
             log.exception("post_topic_intro: pin_chat_message failed")
+            return False
+    return sent is not None
 
 
 async def _cmd_bind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1444,21 +1468,27 @@ async def _cmd_bind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         title = str(max_chat_id)
     title = title[:128]
 
-    try:
-        topic = await context.bot.create_forum_topic(
-            chat_id=target_chat_id, name=title,
-        )
-    except Exception as exc:
-        log.exception("Failed to create forum topic for %s in %s", max_chat_id, target_chat_id)
-        await message.reply_text(
-            f"Не удалось создать топик: {exc}\n\n"
-            "Убедитесь, что в этой группе включены темы (Topics) и бот — "
-            "администратор с правом «Управление темами»."
-        )
-        return
+    async with topic_store.creation_lock:
+        existing = topic_store.get_topic(max_chat_id)
+        if existing is not None:
+            await message.reply_text("Этот чат MAX уже привязан к топику.")
+            return
+        try:
+            topic = await context.bot.create_forum_topic(
+                chat_id=target_chat_id, name=title,
+            )
+        except Exception as exc:
+            log.exception("Failed to create forum topic for %s in %s", max_chat_id, target_chat_id)
+            await message.reply_text(
+                f"Не удалось создать топик: {exc}\n\n"
+                "Убедитесь, что в этой группе включены темы (Topics) и бот — "
+                "администратор с правом «Управление темами»."
+            )
+            return
 
-    thread_id = topic.message_thread_id
-    topic_store.set_topic(max_chat_id, int(target_chat_id), thread_id, title)
+        thread_id = topic.message_thread_id
+        topic_store.set_topic(max_chat_id, int(target_chat_id), thread_id, title)
+        intro = topic_store.claim_initial_intro(max_chat_id, target_chat_id, thread_id)
     log.info("/bind: created topic thread=%s title=%r for max_chat_id=%s in tg_chat_id=%s",
              thread_id, title, max_chat_id, target_chat_id)
     await message.reply_text(
@@ -1468,10 +1498,11 @@ async def _cmd_bind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         parse_mode="HTML",
     )
     # Post & pin a profile card in the freshly-created topic.
-    asyncio.create_task(
-        post_topic_intro(context.bot, target_chat_id, max_client,
-                          max_chat_id, thread_id)
-    )
+    if intro:
+        asyncio.create_task(
+            post_topic_intro(context.bot, target_chat_id, max_client,
+                              max_chat_id, thread_id)
+        )
     _backfill_new_topic(max_client, max_chat_id)
 
 
@@ -1748,21 +1779,27 @@ async def _cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         title = str(chat_id)
     title = title[:128]
 
-    try:
-        topic = await context.bot.create_forum_topic(
-            chat_id=target_chat_id, name=title,
-        )
-    except Exception as exc:
-        log.exception("/add: create_forum_topic failed for %s", target_chat_id)
-        await message.reply_text(
-            f"Не удалось создать топик: {exc}\n\n"
-            "Убедитесь, что в этой группе включены темы (Topics) и бот — "
-            "администратор с правом «Управление темами»."
-        )
-        return
+    async with topic_store.creation_lock:
+        existing = topic_store.get_topic(chat_id)
+        if existing is not None:
+            await message.reply_text("Этот чат MAX уже привязан к топику.")
+            return
+        try:
+            topic = await context.bot.create_forum_topic(
+                chat_id=target_chat_id, name=title,
+            )
+        except Exception as exc:
+            log.exception("/add: create_forum_topic failed for %s", target_chat_id)
+            await message.reply_text(
+                f"Не удалось создать топик: {exc}\n\n"
+                "Убедитесь, что в этой группе включены темы (Topics) и бот — "
+                "администратор с правом «Управление темами»."
+            )
+            return
 
-    thread_id = topic.message_thread_id
-    topic_store.set_topic(chat_id, int(target_chat_id), thread_id, title)
+        thread_id = topic.message_thread_id
+        topic_store.set_topic(chat_id, int(target_chat_id), thread_id, title)
+        intro = topic_store.claim_initial_intro(chat_id, target_chat_id, thread_id)
     log.info("/add: created topic thread=%s title=%r for max_chat_id=%s in tg_chat_id=%s",
              thread_id, title, chat_id, target_chat_id)
     await message.reply_text(
@@ -1770,10 +1807,11 @@ async def _cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         f"(thread_id=<code>{thread_id}</code>) в этой группе." + contact_line,
         parse_mode="HTML",
     )
-    asyncio.create_task(
-        post_topic_intro(context.bot, target_chat_id, max_client,
-                          chat_id, thread_id)
-    )
+    if intro:
+        asyncio.create_task(
+            post_topic_intro(context.bot, target_chat_id, max_client,
+                              chat_id, thread_id)
+        )
     _backfill_new_topic(max_client, chat_id)
 
 
@@ -1829,6 +1867,7 @@ HELP_TEXT = (
     "(спросит подтверждение). В самом MAX ничего не меняется. Можно и не "
     "заходя в топик: <code>/del 144</code> — по номеру топика или по id "
     "чата MAX.\n"
+    "• <code>/sync [all|private|groups|channels]</code> — создать недостающие топики после подтверждения; только основная группа.\n"
     "• <code>/vote 1 3</code> и <code>/poll</code> — ответом на опрос MAX: голосование и обновление результатов.\n"
     "• <code>/help</code> — эта справка.\n\n"
     "Просто пиши в любом привязанном топике — сообщение уйдёт в "
@@ -2511,7 +2550,8 @@ async def _on_topic_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             "⚠️ Не нашёл это сообщение в MAX — правка туда не ушла. Мост "
             "помнит только сообщения, доставленные начиная с версии 0.11.0.")
         return
-    ok, desc = await max_client.edit_message(pair[0], pair[1], message.text)
+    edited_text, _ = _attribute_sender(message, max_client, message.text, [])
+    ok, desc = await max_client.edit_message(pair[0], pair[1], edited_text)
     if not ok:
         await message.reply_text(f"⚠️ MAX не принял правку: {desc}")
 
@@ -2822,6 +2862,8 @@ def build_tg_app(token: str, max_client: PyMaxClient, supergroup_id: str,
     app.add_handler(CommandHandler("bind", _cmd_bind, filters=chat_filter))
     app.add_handler(CommandHandler("add", _cmd_add, filters=chat_filter))
     app.add_handler(CommandHandler("list", _cmd_list, filters=chat_filter))
+    app.add_handler(CommandHandler("sync", topic_sync.command, filters=chat_filter))
+    app.add_handler(CallbackQueryHandler(topic_sync.callback, pattern=r"^tsync:"))
     app.add_handler(CommandHandler("profile", _cmd_profile, filters=chat_filter))
     app.add_handler(CommandHandler("intro", _cmd_intro, filters=chat_filter))
     app.add_handler(CommandHandler("catchup", _cmd_catchup, filters=chat_filter))
