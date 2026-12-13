@@ -253,7 +253,7 @@ async def _run(query, context, state):
                 break
             if thread is not None and intro:
                 try:
-                    if not await asyncio.wait_for(post_topic_intro(context.bot, target, client, cid, thread), 30):
+                    if not await asyncio.wait_for(post_topic_intro(context.bot, target, client, cid, thread, strict_peer=True), 30):
                         counts["card_failed"] += 1
                 except Exception:
                     counts["card_failed"] += 1
