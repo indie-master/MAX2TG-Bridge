@@ -1,0 +1,23 @@
+name: Upstream native location and contact regression
+on:
+  push:
+    branches: [ci/upstream-ircitdev-native-location-contact]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install target dependencies
+        run: |
+          python -m pip install -r requirements.txt pytest pytest-asyncio pytest-timeout
+          python -m pip check
+      - name: Run target regression suite
+        run: |
+          python -m compileall -q app tests/test_native_location_contact.py
+          timeout -k 5s 120s python -c "import os,sys,pytest; rc=pytest.main(['-q','--timeout=45']); sys.stdout.flush(); sys.stderr.flush(); os._exit(int(rc))"
