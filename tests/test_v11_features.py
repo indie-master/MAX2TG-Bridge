@@ -265,7 +265,7 @@ async def test_sync_cancellation_keeps_completed_binding(tmp_path):
     query = SimpleNamespace(edit_message_text=AsyncMock())
     state = {"mode":"all","plan":_plan(snapshot(),client,store,"all")[0],
              "token":"x","cancel":cancel}
-    async def card(*args):
+    async def card(*args, *, strict_peer=False):
         cancel.set()
         return True
     with patch("app.tg_handler.post_topic_intro", side_effect=card):
