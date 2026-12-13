@@ -1,3 +1,3 @@
-# README assets
+# Изображения
 
-Place the original animated `banner-new-year.gif` here. Both README files use this relative path so GitHub can display the GIF without external hosting. Keep the animation intact and avoid uploading chat content or credentials.
+`banner-new-year.gif` — анимированный баннер, используемый в русском и английском README. Хранится в репозитории и подключается относительным путём.
