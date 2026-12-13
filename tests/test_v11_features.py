@@ -214,3 +214,62 @@ async def test_strict_chat_pagination_rejects_stalled_marker():
     client = SimpleNamespace(MAX_CHAT_LIST_PAGES=3)
     complete, ids = await PyMaxClient._fetch_all_chats(client, raw, strict=True)
     assert not complete and ids == {1}
+
+@pytest.mark.asyncio
+async def test_sync_preview_rejected_in_other_group(tmp_path):
+    client = make_client()
+    store = TopicStore(str(tmp_path / "topics.json"))
+    context = SimpleNamespace(args=[], bot=MagicMock(), bot_data={
+        "allowed_user_ids": {7}, "supergroup_id": -100999,
+        "max_client": client, "topic_store": store,
+    })
+    update = SimpleNamespace(effective_user=SimpleNamespace(id=7, is_bot=False),
+                             effective_chat=SimpleNamespace(id=-100888),
+                             message=SimpleNamespace(reply_text=AsyncMock()))
+    await command(update, context)
+    client.refresh_chats.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sync_callback_cannot_be_confirmed_by_another_allowed_user(tmp_path):
+    client = make_client()
+    client.refresh_chats.return_value = (snapshot(), True)
+    store = TopicStore(str(tmp_path / "topics.json"))
+    context = SimpleNamespace(args=[], bot=MagicMock(), application=MagicMock(), bot_data={
+        "allowed_user_ids": {7, 8}, "supergroup_id": -100999,
+        "max_client": client, "topic_store": store,
+    })
+    update = SimpleNamespace(effective_user=SimpleNamespace(id=7, is_bot=False),
+                             effective_chat=SimpleNamespace(id=-100999),
+                             message=SimpleNamespace(reply_text=AsyncMock()))
+    await command(update, context)
+    update.callback_query = SimpleNamespace(
+        data="tsync:go:" + context.bot_data[KEY]["token"],
+        answer=AsyncMock(), edit_message_text=AsyncMock())
+    update.effective_user.id = 8
+    await callback(update, context)
+    context.application.create_task.assert_not_called()
+    assert not context.bot_data[KEY]["running"]
+
+
+@pytest.mark.asyncio
+async def test_sync_cancellation_keeps_completed_binding(tmp_path):
+    from app.topic_sync import _run
+    import asyncio
+    client = make_client()
+    client.refresh_chats.return_value = (snapshot(), True)
+    store = TopicStore(str(tmp_path / "topics.json"))
+    cancel = asyncio.Event()
+    context = SimpleNamespace(bot=MagicMock(), bot_data={"max_client":client,"topic_store":store})
+    context.bot.create_forum_topic = AsyncMock(return_value=SimpleNamespace(message_thread_id=9))
+    query = SimpleNamespace(edit_message_text=AsyncMock())
+    state = {"mode":"all","plan":_plan(snapshot(),client,store,"all")[0],
+             "token":"x","cancel":cancel}
+    async def card(*args):
+        cancel.set()
+        return True
+    with patch("app.tg_handler.post_topic_intro", side_effect=card):
+        await _run(query,context,state)
+    context.bot.create_forum_topic.assert_awaited_once()
+    assert store.get_topic(-2) == 9
+    assert store.get_topic(-1) is None

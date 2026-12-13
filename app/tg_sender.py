@@ -207,11 +207,11 @@ class TelegramSender:
         return ids
 
     async def broadcast(self, text: str) -> None:
-        """Send a status message (General topic) to every Telegram group
-        the bridge is routing to — not just the default one. Used for
-        bot-wide notices like MAX connection loss/recovery, since with
-        multi-group routing a person watching only a non-default group
-        would otherwise never see them."""
+        """Send connection status to the configured target, or all routed groups.
+
+        An explicit target is exclusive; a failure must not leak the notice
+        to other groups.
+        """
         if self._status_chat_id is not None:
             if await self.send(text, chat_id=self._status_chat_id) is None:
                 log.warning("Status notification was not delivered to configured chat")
