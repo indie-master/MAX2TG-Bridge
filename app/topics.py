@@ -90,7 +90,14 @@ class TopicStore:
         return rec.get("title") if rec else None
 
     def set_topic(self, max_chat_id: Any, tg_chat_id: int, topic_id: int, title: str) -> bool:
-        self._chats[str(max_chat_id)] = {
+        key = str(max_chat_id)
+        previous = self._chats.get(key)
+        if previous is not None and previous.get("tg_chat_id") is not None and previous.get("topic_id") is not None:
+            old_pair = (int(previous["tg_chat_id"]), int(previous["topic_id"]))
+            if old_pair != (int(tg_chat_id), int(topic_id)):
+                self._by_topic.pop(old_pair, None)
+                self._intro_claims.pop(key, None)
+        self._chats[key] = {
             "tg_chat_id": int(tg_chat_id),
             "topic_id": int(topic_id),
             "title": title,

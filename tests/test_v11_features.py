@@ -265,7 +265,7 @@ async def test_sync_cancellation_keeps_completed_binding(tmp_path):
     query = SimpleNamespace(edit_message_text=AsyncMock())
     state = {"mode":"all","plan":_plan(snapshot(),client,store,"all")[0],
              "token":"x","cancel":cancel}
-    async def card(*args):
+    async def card(*args, strict_peer=False):
         cancel.set()
         return True
     with patch("app.tg_handler.post_topic_intro", side_effect=card):
@@ -273,3 +273,32 @@ async def test_sync_cancellation_keeps_completed_binding(tmp_path):
     context.bot.create_forum_topic.assert_awaited_once()
     assert store.get_topic(-2) == 9
     assert store.get_topic(-1) is None
+
+
+def test_replacing_topic_removes_old_reverse_mapping(tmp_path):
+    store = TopicStore(str(tmp_path / "topics.json"))
+    assert store.set_topic(12, -100999, 7, "Old")
+    assert store.claim_initial_intro(12, -100999, 7)
+    assert store.set_topic(12, -100999, 8, "New")
+    assert store.chat_for_topic(-100999, 7) is None
+    assert store.chat_for_topic(-100999, 8) == 12
+    assert store.claim_initial_intro(12, -100999, 8)
+    reloaded = TopicStore(str(tmp_path / "topics.json"))
+    assert reloaded.chat_for_topic(-100999, 7) is None
+    assert reloaded.chat_for_topic(-100999, 8) == 12
+
+
+@pytest.mark.asyncio
+async def test_bulk_intro_does_not_guess_unknown_peer():
+    from app.tg_handler import post_topic_intro
+    resolver = SimpleNamespace(
+        is_dm=lambda cid: True, is_saved_messages=lambda cid: False,
+        chats_raw={22: {}}, my_id=123, contacts_raw={},
+    )
+    client = SimpleNamespace(resolver=resolver, fetch_contacts=AsyncMock())
+    bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=7)),
+                          pin_chat_message=AsyncMock())
+    assert await post_topic_intro(bot, -100999, client, 22, 8, strict_peer=True)
+    client.fetch_contacts.assert_not_awaited()
+    assert "Данные собеседника пока недоступны" in bot.send_message.await_args.kwargs["text"]
+    bot.pin_chat_message.assert_awaited_once()

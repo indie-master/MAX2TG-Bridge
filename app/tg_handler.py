@@ -1276,7 +1276,7 @@ async def _on_topic_media(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 async def post_topic_intro(bot, supergroup_id, max_client: PyMaxClient,
                             max_chat_id, thread_id: int, *,
-                            pin: bool = True) -> bool:
+                            pin: bool = True, strict_peer: bool = False) -> bool:
     """Publish a profile/info card as the first message of a topic, then pin
     it. Called when a topic is freshly created (either auto on first
     incoming message or manually via /bind)."""
@@ -1313,9 +1313,26 @@ async def post_topic_intro(bot, supergroup_id, max_client: PyMaxClient,
         return sent is not None
 
     if is_dm:
-        peer_id = _peer_id_in_dm(resolver, max_chat_id)
+        peer_id = _peer_id_in_dm(resolver, max_chat_id, guess=not strict_peer)
         if peer_id is None:
-            return False
+            # Bulk creation must not publish an unrelated person's profile.
+            if not strict_peer:
+                return False
+            try:
+                sent = await bot.send_message(
+                    chat_id=int(supergroup_id),
+                    text=f"<b>Личный чат MAX</b>\nid: <code>{escape(str(max_chat_id))}</code>\n"
+                         "Данные собеседника пока недоступны.",
+                    parse_mode="HTML", message_thread_id=thread_id,
+                )
+                if pin and sent is not None:
+                    await bot.pin_chat_message(chat_id=int(supergroup_id),
+                                               message_id=sent.message_id,
+                                               disable_notification=True)
+                return sent is not None
+            except Exception:
+                log.exception("post_topic_intro: unidentified dialog card failed")
+                return False
         contact = resolver.contacts_raw.get(peer_id)
         if contact is None:
             try:
