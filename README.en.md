@@ -63,7 +63,7 @@ cd /opt/max2tg
 docker compose pull max2tg && docker compose up -d --pull never --wait --wait-timeout 120 max2tg
 ```
 
-Set `MAX2TG_VERSION=latest` for the latest stable image, or `MAX2TG_VERSION=1.0.0` to pin a release. Pull alone does not recreate a container. Preserve `.env`, `state/`, `logs/` and the Compose project name; see [UPGRADE.md](UPGRADE.md) for stopped-service backups, migration and rollback.
+Set `MAX2TG_VERSION=latest` for the latest stable image, or `MAX2TG_VERSION=1.1.0` to pin a release. Pull alone does not recreate a container. Preserve `.env`, `state/`, `logs/` and the Compose project name; see [UPGRADE.md](UPGRADE.md) for stopped-service backups, migration and rollback.
 
 ## Commands
 

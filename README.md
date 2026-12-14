@@ -141,7 +141,7 @@ cd /opt/max2tg
 docker compose pull max2tg && docker compose up -d --pull never --wait --wait-timeout 120 max2tg
 ```
 
-`MAX2TG_VERSION=latest` выбирает последний стабильный образ; `MAX2TG_VERSION=1.0.0` закрепляет конкретную версию. Сам по себе pull не пересоздаёт контейнер и не меняет заданный тег. Для миграции с локальной сборки и отката используйте [UPGRADE.md](UPGRADE.md). Образы: [GHCR](https://github.com/indie-master/MAX2TG-Bridge/pkgs/container/max2tg-bridge).
+`MAX2TG_VERSION=latest` выбирает последний стабильный образ; `MAX2TG_VERSION=1.1.0` закрепляет конкретную версию. Сам по себе pull не пересоздаёт контейнер и не меняет заданный тег. Для миграции с локальной сборки и отката используйте [UPGRADE.md](UPGRADE.md). Образы: [GHCR](https://github.com/indie-master/MAX2TG-Bridge/pkgs/container/max2tg-bridge).
 
 ## Команды бота
 
@@ -179,7 +179,7 @@ docker compose pull max2tg && docker compose up -d --pull never --wait --wait-ti
 
 | Переменная | По умолчанию | Назначение |
 | --- | --- | --- |
-| `MAX2TG_VERSION` | `latest` | Тег образа GHCR; например `1.0.0`. Используется Compose, не Python. |
+| `MAX2TG_VERSION` | `latest` | Тег образа GHCR; например `1.1.0`. Используется Compose, не Python. |
 | `TG_BOT_TOKEN` | Обязательно | Токен Telegram-бота. |
 | `TG_CHAT_ID` | Обязательно | ID основной приватной супергруппы с темами; отрицательное целое число. |
 | `TG_ALLOWED_USER_IDS` | Не задано | Числовые ID через запятую. Обязательно при включённых ответах. |
@@ -259,7 +259,7 @@ docker build --target test .
 docker build --target runtime -t max2tg-bridge:local .
 ```
 
-Docker использует Python 3.12, PyMax (maxapi-python) 2.5.0, python-telegram-bot 22.8, SQLite, ffmpeg и librlottie. [CI](https://github.com/indie-master/MAX2TG-Bridge/actions) проверяет обе архитектуры. Правила разработки и участия: [CONTRIBUTING.md](CONTRIBUTING.md). Список изменений: [CHANGELOG.md](CHANGELOG.md). Результаты испытаний v1.0.0: [приёмка релиза](docs/RELEASE-ACCEPTANCE.md).
+Docker использует Python 3.12, PyMax (maxapi-python) 2.5.0, python-telegram-bot 22.8, SQLite, ffmpeg и librlottie. [CI](https://github.com/indie-master/MAX2TG-Bridge/actions) проверяет обе архитектуры. Правила разработки и участия: [CONTRIBUTING.md](CONTRIBUTING.md). Список изменений: [CHANGELOG.md](CHANGELOG.md). Результаты испытаний: [1.1.0](docs/RELEASE-ACCEPTANCE-1.1.0.md), [1.0.0](docs/RELEASE-ACCEPTANCE.md).
 
 <p>
   <a href="https://github.com/indie-master"><img src="https://github.com/indie-master.png?size=64" width="48" height="48" alt="indie-master" /></a>
