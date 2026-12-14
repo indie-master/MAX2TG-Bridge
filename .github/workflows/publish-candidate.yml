@@ -1,0 +1,77 @@
+name: Publish v1.1.0 release candidate
+on:
+  push:
+    branches: ['release/v1.1.0-rc.2']
+    paths: [VERSION, '.github/workflows/publish-candidate.yml']
+permissions:
+  contents: read
+concurrency:
+  group: release-candidate-v1.1.0-rc.2
+  cancel-in-progress: false
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate release candidate version
+        run: test "$(cat VERSION)" = 1.1.0-rc.2
+      - run: docker build --progress=plain --target test .
+      - name: Build and verify native runtime
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:rc-$GITHUB_SHA-$ARCH"
+          docker build --target runtime --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image" .
+          docker run --rm --network none "$image" python -m pip check
+          test "$(docker run --rm --network none "$image" cat /app/VERSION)" = 1.1.0-rc.2
+      - name: Publish verified architecture
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "ghcr.io/${GITHUB_REPOSITORY,,}:rc-$GITHUB_SHA-$ARCH"
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Publish only the candidate tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          candidate="$image:1.1.0-rc.2"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if docker buildx imagetools inspect --raw "$candidate" >manifest.json 2>manifest-error.txt; then
+            echo "Candidate already exists; refusing to overwrite." >&2
+            exit 1
+          fi
+          if ! grep -Eiq 'manifest unknown|not found' manifest-error.txt; then
+            cat manifest-error.txt >&2
+            exit 1
+          fi
+          docker buildx imagetools create -t "$candidate" "$image:rc-$GITHUB_SHA-amd64" "$image:rc-$GITHUB_SHA-arm64"
+          docker logout ghcr.io
+          docker buildx imagetools inspect --raw "$candidate" > manifest.json
+          jq -e '[.manifests[] | select(.platform.os=="linux") | .platform.architecture] | sort == ["amd64","arm64"]' manifest.json
+          docker buildx imagetools inspect "$candidate"
+          echo "Candidate published; latest and stable tags were not changed."
