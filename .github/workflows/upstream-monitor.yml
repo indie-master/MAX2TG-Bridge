@@ -1,0 +1,54 @@
+name: Upstream monitor
+on:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/upstream-monitor.yml'
+permissions: {}
+concurrency:
+  group: upstream-monitor-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  compare:
+    if: github.repository == 'indie-master/MAX2TG-Bridge'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check reviewed upstream snapshots
+        shell: bash
+        run: |
+          set -euo pipefail
+          changed=0
+          failed=0
+          printf '## Upstream review status\n\n| Repository | Reviewed | Current | Status |\n| --- | --- | --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
+          while read -r repo reviewed; do
+            if ! result="$(timeout 30 git ls-remote --exit-code "https://github.com/$repo.git" refs/heads/main)" ||
+               ! [[ "$result" =~ ^[0-9a-f]{40}[[:space:]]refs/heads/main$ ]]; then
+              printf '| %s | `%s` | — | Check failed |\n' "$repo" "$reviewed" >> "$GITHUB_STEP_SUMMARY"
+              echo "::error::Unable to resolve $repo main"
+              failed=1
+              continue
+            fi
+            current="${result%%[[:space:]]*}"
+            if [[ "$current" == "$reviewed" ]]; then
+              status="Reviewed"
+            else
+              status="Review required"
+              changed=1
+              echo "::warning::$repo main has changed; inspect the comparison"
+            fi
+            printf '| [%s](https://github.com/%s) | `%s` | `%s` | [%s](https://github.com/%s/compare/%s...%s) |\n' "$repo" "$repo" "$reviewed" "$current" "$status" "$repo" "$reviewed" "$current" >> "$GITHUB_STEP_SUMMARY"
+          done <<'UPSTREAMS'
+          miharoot/MAX2TG-Bridge 3b934a3b7df328bbf0f1a773f7ef6748ab76155d
+          ircitdev/MAX2TG-Bridge 2ae31aef667b5136748d3edba7692eaf7ba30c34
+          Aist/max2tg 0451c0e1dd32f7bb80efe33f516dea79ea869279
+          UPSTREAMS
+          printf '\nNo upstream code was downloaded or executed. No refs or releases were changed.\n' >> "$GITHUB_STEP_SUMMARY"
+          if (( failed )); then exit 1; fi
+          if (( changed )); then
+            echo "::error::Upstream review required; no changes imported"
+            exit 1
+          fi
