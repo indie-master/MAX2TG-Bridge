@@ -47,7 +47,7 @@ RUN set -eu; \
       --disable-ffplay --disable-ffprobe --enable-ffmpeg \
       --enable-avdevice --enable-indev=lavfi \
       --enable-protocol=pipe --enable-demuxer=ogg,matroska --enable-muxer=ogg,gif,webm \
-      --enable-decoder=opus,vp8,vp9 --enable-parser=opus,vp8,vp9 \
+      --enable-decoder=opus,vp8,vp9,wrapped_avframe,pcm_s16le --enable-parser=opus,vp8,vp9 \
       --enable-encoder=libopus,gif,libvpx_vp9 --enable-libopus --enable-libvpx \
       --enable-filter=scale,fps,format,aformat,aresample,anull,null,trim,atrim,sine,testsrc2; \
     make -j2 ffmpeg; \
