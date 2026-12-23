@@ -71,6 +71,7 @@ Set `MAX2TG_VERSION=latest` for the latest stable image, or `MAX2TG_VERSION=1.1.
 | --- | --- |
 | `/help` | Help |
 | `/sync [all/private/groups/channels]` | Preview and confirm up to 100 missing topics (main group only; no history import) |
+| `/chats [search]` | Pick one missing topic by name or ID, then confirm the target group (main group only) |
 | `/list` | Known MAX chats (default Telegram group only) |
 | `/bind <chat_id or URL> [title]` | Bind a MAX chat to a topic |
 | `/add <link, phone or ID>` | Open/join and bind a chat or contact |
@@ -84,6 +85,8 @@ Set `MAX2TG_VERSION=latest` for the latest stable image, or `MAX2TG_VERSION=1.1.
 | `/del_max [chat_id]` | Leave/delete chat on MAX; opt-in, default group only |
 
 Commands and replies require `REPLY_ENABLED=true` and an authorized user. The [complete command and environment reference](README.md#команды-бота) is maintained in the Russian README; [CONFIGURATION.md](CONFIGURATION.md) explains defaults and examples. The template includes `REPLY_ENABLED=true` and `HEALTH_PORT=8080`, while the application defaults are disabled if omitted.
+
+Use `/chats` to browse missing topics, eight at a time. Names and IDs are visible to the main group. Only the requesting operator can use the buttons. The five-minute menu expires on reconnect. Check the MAX chat ID and the target Telegram group before confirming. The bridge rechecks the listing, title and route, creates at most one topic and skips history. Send messages from that topic as usual.
 
 The `/sync` command previews missing topics from a fresh MAX listing; confirmation is restricted to the requesting authorized user in the main group and expires after five minutes. It respects filters and routing, creates at most 100 per run and does not import history. Cancellation stops further creation; existing mappings remain unchanged. After an ambiguous Telegram timeout, inspect the group before retrying.
 

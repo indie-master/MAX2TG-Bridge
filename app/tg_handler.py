@@ -1884,6 +1884,7 @@ HELP_TEXT = (
     "(спросит подтверждение). В самом MAX ничего не меняется. Можно и не "
     "заходя в топик: <code>/del 144</code> — по номеру топика или по id "
     "чата MAX.\n"
+    "• <code>/chats [поиск]</code> — выбрать один чат без топика в основной группе.\n"
     "• <code>/sync [all|private|groups|channels]</code> — создать недостающие топики после подтверждения; только основная группа.\n"
     "• <code>/vote 1 3</code> и <code>/poll</code> — ответом на опрос MAX: голосование и обновление результатов.\n"
     "• <code>/help</code> — эта справка.\n\n"
@@ -2879,6 +2880,8 @@ def build_tg_app(token: str, max_client: PyMaxClient, supergroup_id: str,
     app.add_handler(CommandHandler("bind", _cmd_bind, filters=chat_filter))
     app.add_handler(CommandHandler("add", _cmd_add, filters=chat_filter))
     app.add_handler(CommandHandler("list", _cmd_list, filters=chat_filter))
+    app.add_handler(CommandHandler("chats", topic_sync.chats, filters=chat_filter))
+    app.add_handler(CallbackQueryHandler(topic_sync.choose, pattern=r"^tpick:"))
     app.add_handler(CommandHandler("sync", topic_sync.command, filters=chat_filter))
     app.add_handler(CallbackQueryHandler(topic_sync.callback, pattern=r"^tsync:"))
     app.add_handler(CommandHandler("profile", _cmd_profile, filters=chat_filter))
