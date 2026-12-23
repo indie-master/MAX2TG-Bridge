@@ -33,37 +33,7 @@ FROM python-base AS ffmpeg-builder
 ARG FFMPEG_DEBIAN_VERSION=7:7.1.6-0+deb13u1
 RUN set -eu; \
     sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources; \
-    grep -q '^Types: deb deb-srcENV MALLOC_ARENA_MAX=2 PYTHONUNBUFFERED=1
-COPY --from=ffmpeg-builder /tmp/max2tg-ffmpeg-minimal.deb /tmp/max2tg-ffmpeg-minimal.deb
-RUN apt-get update && apt-get install -y --no-install-recommends /tmp/max2tg-ffmpeg-minimal.deb librlottie0-1 libjpeg62-turbo zlib1g libwebp7 libwebpdemux2 libwebpmux3 \
-    libtiff6 libopenjp2-7 libfreetype6 liblcms2-2 \
-    && rm -rf /var/lib/apt/lists/* /tmp/max2tg-ffmpeg-minimal.deb \
-    && ffmpeg -version && ldd /usr/local/bin/ffmpeg \
-    && ! dpkg-query -W libmbedcrypto16 libxml2 2>/dev/null
-WORKDIR /app
-COPY --from=builder /usr/local/lib/python3.12/site-packages/ /usr/local/lib/python3.12/site-packages/
-COPY app /app/app
-COPY VERSION /app/VERSION
-RUN python -m pip check && python -c "from importlib.metadata import version; assert version('pip') == '26.3.1'; import pydantic_core._pydantic_core, pymax; from app.pymax_client import PyMaxClient"
-
-FROM base AS test
-COPY tests /app/tests
-COPY conftest.py pytest.ini /app/
-RUN pip install --no-cache-dir pytest pytest-asyncio pytest-timeout
-# pytest can finish while upstream tests leave an aiosqlite worker alive.
-# Preserve the actual pytest return code, bypass only interpreter shutdown,
-# and bound the whole suite in case pytest itself fails to return.
-RUN --network=none timeout -k 5s 90s python -c "import os, sys, pytest; rc = pytest.main(['-q', '--timeout=45']); sys.stdout.flush(); sys.stderr.flush(); os._exit(int(rc))"
-
-FROM base AS runtime
-RUN groupadd --gid 10001 max2tg && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin max2tg \
-    && install -d -m 0700 -o 10001 -g 10001 /app/state /app/logs
-ENV HOME=/home/max2tg
-USER 10001:10001
-HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD python -c "import os,sys,urllib.request; port=os.environ.get('HEALTH_PORT'); sys.exit(0) if not port else sys.exit(0 if urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=3).status == 200 else 1)"
-CMD ["python", "-m", "app.main"]
- /etc/apt/sources.list.d/debian.sources; \
+    grep -q '^Types: deb deb-src$' /etc/apt/sources.list.d/debian.sources; \
     apt-get update; \
     apt-get install -y --no-install-recommends gcc g++ make nasm pkg-config dpkg-dev xz-utils libopus-dev libvpx-dev; \
     mkdir /tmp/ffmpeg-src; \
@@ -93,9 +63,11 @@ CMD ["python", "-m", "app.main"]
 
 FROM python-base AS base
 ENV MALLOC_ARENA_MAX=2 PYTHONUNBUFFERED=1
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg librlottie0-1 libjpeg62-turbo zlib1g libwebp7 libwebpdemux2 libwebpmux3 \
+COPY --from=ffmpeg-builder /tmp/max2tg-ffmpeg-minimal.deb /tmp/max2tg-ffmpeg-minimal.deb
+RUN apt-get update && apt-get install -y --no-install-recommends /tmp/max2tg-ffmpeg-minimal.deb librlottie0-1 libjpeg62-turbo zlib1g libwebp7 libwebpdemux2 libwebpmux3 \
     libtiff6 libopenjp2-7 libfreetype6 liblcms2-2 \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* /tmp/max2tg-ffmpeg-minimal.deb \
+    && ffmpeg -version && ldd /usr/local/bin/ffmpeg
 WORKDIR /app
 COPY --from=builder /usr/local/lib/python3.12/site-packages/ /usr/local/lib/python3.12/site-packages/
 COPY app /app/app

@@ -53,7 +53,6 @@ jobs:
           docker run --rm --network none max2tg-audit:local dpkg-query -s max2tg-ffmpeg-minimal > audit/ffmpeg-package.txt
           docker run --rm --network none max2tg-audit:local ldd /usr/local/bin/ffmpeg > audit/ffmpeg-linked.txt
           docker run --rm --network none max2tg-audit:local ffmpeg -protocols > audit/ffmpeg-protocols.txt
-          docker run --rm --network none max2tg-audit:local python -c 'import subprocess; p = subprocess.run(["dpkg-query","-W","-f=\${db:Status-Abbrev}","libmbedcrypto16","libxml2"],capture_output=True,text=True); assert "ii " not in p.stdout, p.stdout'
           docker run --rm --network none max2tg-audit:local python -c 'import ssl; print(ssl.OPENSSL_VERSION)' > audit/openssl.txt
       - name: Python vulnerability audit
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
@@ -87,6 +86,11 @@ jobs:
           "$RUNNER_TEMP/trivy" image --image-src docker --format cyclonedx --output audit/sbom.cdx.json max2tg-audit:local
           jq -e 'any(.components[]; .name == "max2tg-ffmpeg-minimal")' audit/sbom.cdx.json
           jq -e 'any(.Results[]?.Vulnerabilities[]?; .PkgName == "max2tg-ffmpeg-minimal" or .PkgName == "ffmpeg")' audit/image-vuln.json
+      - name: Check removal of critical dependency chains
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          ! grep -E '^lib(mbedcrypto16|xml2)(:|[[:space:]])' audit/os-packages.txt
       - name: Summarize vulnerability scan
         if: always()
         run: |
