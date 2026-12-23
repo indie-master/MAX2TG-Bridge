@@ -4,7 +4,8 @@ maxapi-python==2.5.0
 python-telegram-bot==22.8
 python-dotenv>=1.0.0
 httpx[socks]>=0.24.0
-Pillow>=10.0.0
+# Docker applies the upstream CVE-2026-137940 backport to this exact source.
+Pillow==13.0.0
 aiosqlite==0.22.1
 pydantic==2.14.4
 # Ships an ffmpeg binary, used to repackage Telegram voice notes into the

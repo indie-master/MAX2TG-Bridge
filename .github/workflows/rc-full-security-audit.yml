@@ -41,6 +41,8 @@ jobs:
           docker build --pull --progress=plain --target runtime -t max2tg-audit:local .
           docker image inspect --format '{{.Id}} {{.Architecture}}' max2tg-audit:local > audit/image.txt
           docker run --rm --network none max2tg-audit:local python -m pip check
+          docker run --rm --network none max2tg-audit:local python -c 'import os, pathlib, sqlite3; assert os.getuid() == 10001; pathlib.Path("/app/logs/check").write_text("ok"); db = sqlite3.connect("/app/state/check.sqlite"); db.execute("create table probe (id integer)"); db.commit(); db.close()'
+          docker run --rm --network none max2tg-audit:local sh -c 'find /usr/local -iname "*setuptools*" -print' > audit/setuptools-paths.txt
           docker run --rm --network none max2tg-audit:local python -m pip freeze --all > audit/resolved.txt
           docker run --rm --network none max2tg-audit:local dpkg-query -W > audit/os-packages.txt
           docker run --rm --network none max2tg-audit:local ffmpeg -version > audit/ffmpeg.txt
