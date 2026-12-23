@@ -1,10 +1,14 @@
-FROM python:3.12-slim AS builder
+FROM python:3.12-slim AS python-base
+# Keep the installer patched in both build and runtime layers.
+RUN python -m pip install --no-cache-dir --upgrade pip==26.3.1
+
+FROM python-base AS builder
 ENV MALLOC_ARENA_MAX=2
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir --progress-bar off -r requirements.txt
 
-FROM python:3.12-slim AS base
+FROM python-base AS base
 ENV MALLOC_ARENA_MAX=2 PYTHONUNBUFFERED=1
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg librlottie0-1 \
     && rm -rf /var/lib/apt/lists/*
@@ -12,7 +16,7 @@ WORKDIR /app
 COPY --from=builder /usr/local/lib/python3.12/site-packages/ /usr/local/lib/python3.12/site-packages/
 COPY app /app/app
 COPY VERSION /app/VERSION
-RUN python -m pip check && python -c "import pydantic_core._pydantic_core, pymax; from app.pymax_client import PyMaxClient"
+RUN python -m pip check && python -c "from importlib.metadata import version; assert version('pip') == '26.3.1'; import pydantic_core._pydantic_core, pymax; from app.pymax_client import PyMaxClient"
 
 FROM base AS test
 COPY tests /app/tests
