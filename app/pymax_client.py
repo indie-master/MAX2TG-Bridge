@@ -1200,6 +1200,7 @@ class PyMaxClient:
         self._client = build_pymax_client(settings, self)
         self._my_id: Any = None
         self._is_connected = False
+        self.chat_menu_session = None
         self._on_ready_cb = None
         self._on_message_cb = None
         self._on_disconnect_cb = None
@@ -1320,6 +1321,8 @@ class PyMaxClient:
         @self._client.on_start()
         async def _handle_start(pymax_client):
             self._my_id = self._extract_my_id(pymax_client)
+            # A reconnect can reuse the same PyMax client and account.
+            self.chat_menu_session = object()
             self._is_connected = True
             chats_complete, _ = await self._fetch_all_chats(pymax_client)
             snapshot = self._build_snapshot(pymax_client)

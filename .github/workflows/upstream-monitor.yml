@@ -44,7 +44,7 @@ jobs:
           done <<'UPSTREAMS'
           miharoot/MAX2TG-Bridge 3b934a3b7df328bbf0f1a773f7ef6748ab76155d
           ircitdev/MAX2TG-Bridge 2ae31aef667b5136748d3edba7692eaf7ba30c34
-          Aist/max2tg 0451c0e1dd32f7bb80efe33f516dea79ea869279
+          Aist/max2tg d141b09ed8fac8ab362e62257136b642d3a50b13
           UPSTREAMS
           printf '\nNo upstream code was downloaded or executed. No refs or releases were changed.\n' >> "$GITHUB_STEP_SUMMARY"
           if (( failed )); then exit 1; fi

@@ -297,6 +297,42 @@ class TestUploadSizeLimit:
         assert await sender.send_media_group([("photo", b"x" * 500, "huge.jpg")]) is None
         sender._bot.send_media_group.assert_not_awaited()
 
+    @pytest.mark.parametrize("kind", ["photo", "video", "document"])
+    async def test_single_survivor_uses_its_own_endpoint(self, tmp_path, kind):
+        sender = _capped_sender(tmp_path, 100)
+        endpoint = getattr(sender._bot, f"send_{kind}")
+        result = await sender.send_media_group(
+            [(kind, b"x" * 101, "large"), (kind, b"ok", "kept")],
+            caption="note", message_thread_id=7, chat_id=-100111,
+        )
+        sender._bot.send_media_group.assert_not_awaited()
+        endpoint.assert_awaited_once()
+        args = endpoint.await_args.kwargs
+        assert (args["chat_id"], args["message_thread_id"]) == (-100111, 7)
+        assert (args[kind].filename, args["caption"]) == ("kept", "note")
+        assert result is endpoint.return_value
+
+    @pytest.mark.parametrize("count,sizes", [
+        (2, [2]), (10, [10]), (11, [9, 2]), (12, [10, 2]),
+        (20, [10, 10]), (21, [10, 9, 2]), (31, [10, 10, 9, 2]),
+    ])
+    async def test_album_boundaries_keep_order_caption_and_last_anchor(self, tmp_path, count, sizes):
+        sender = _capped_sender(tmp_path, 100)
+        items = [("photo", b"x", f"{i}.jpg") for i in range(count)]
+        replies = [[MagicMock() for _ in range(size)] for size in sizes]
+        sender._bot.send_media_group.side_effect = replies
+        result = await sender.send_media_group(
+            items, caption="once", message_thread_id=9, chat_id=-100222,
+        )
+        calls = sender._bot.send_media_group.await_args_list
+        assert [len(c.kwargs["media"]) for c in calls] == sizes
+        assert all(c.kwargs["chat_id"] == -100222 and c.kwargs["message_thread_id"] == 9
+                   for c in calls)
+        media = [entry for c in calls for entry in c.kwargs["media"]]
+        assert [entry.media.filename for entry in media] == [item[2] for item in items]
+        assert [entry.caption for entry in media if entry.caption] == ["once"]
+        assert result is replies[-1][-1]
+
 
 class TestStartWaitsForTheNetwork:
     """The bridge talks to Telegram through a SOCKS5 proxy that can come

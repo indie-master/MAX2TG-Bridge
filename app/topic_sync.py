@@ -12,6 +12,9 @@ from app.resolver import SAVED_MESSAGES_TITLE
 
 log = logging.getLogger(__name__)
 KEY = "topic_sync_state"
+MENU_KEY = "topic_picker"
+LOADING_KEY = "topic_picker_loading"
+PAGE_SIZE = 8
 MODES = {"all", "private", "groups", "channels"}
 TTL = 300
 MAX_BATCH = 100
@@ -94,11 +97,152 @@ async def _fresh_plan(context, mode):
     return plan, counts
 
 
-def _keyboard(token):
+def _keyboard(token, label="Создать топики"):
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("Создать топики", callback_data=f"tsync:go:{token}")],
+        [InlineKeyboardButton(label, callback_data=f"tsync:go:{token}")],
         [InlineKeyboardButton("Отмена", callback_data=f"tsync:cancel:{token}")],
     ])
+
+
+def _connected(client, state):
+    return bool(client and client.is_connected and
+                ("session" not in state or getattr(client, "chat_menu_session", None) is state["session"]))
+
+
+def _page(menu):
+    start = menu["offset"]
+    choices = menu["choices"]
+
+    def button(label, action):
+        return InlineKeyboardButton(label, callback_data=f"tpick:{action}:{menu['token']}")
+
+    rows = [[button(f"{' '.join(title.split())[:32]} · {cid}", str(i))]
+            for i, (cid, _, title) in enumerate(choices[start:start + PAGE_SIZE])]
+    nav = []
+    if start:
+        nav.append(button("Назад", "prev"))
+    if start + PAGE_SIZE < len(choices):
+        nav.append(button("Дальше", "next"))
+    if nav:
+        rows.append(nav)
+    rows.append([button("Отмена", "cancel")])
+    end = min(start + PAGE_SIZE, len(choices))
+    return (f"Чаты MAX без топика · {start + 1}–{end} из {len(choices)}\n"
+            "Выбери один чат. Создание нужно будет подтвердить в течение 5 минут.",
+            InlineKeyboardMarkup(rows))
+
+
+async def chats(update, context):
+    """Choose one missing topic. Browsing never reserves the shared sync job."""
+    if not _authorized(update, context) or update.message is None:
+        return
+    if context.user_data.get(LOADING_KEY):
+        await update.message.reply_text("Список чатов уже загружается.")
+        return
+    context.user_data.pop(MENU_KEY, None)
+    client = context.bot_data.get("max_client")
+    current = context.bot_data.get(KEY)
+    if (current and "session" in current and not current["running"]
+            and (current["owner"] == update.effective_user.id or not _connected(client, current))):
+        context.bot_data.pop(KEY, None)
+    session = getattr(client, "chat_menu_session", None)
+    if session is None or not client.is_connected:
+        await update.message.reply_text("Нет подключения к MAX.")
+        return
+    # A full MAX listing can take seconds. Keep the update loop available
+    # for incoming album items, cancellation and other operators.
+    context.user_data[LOADING_KEY] = True
+    context.application.create_task(_load_menu(update, context, session), update=update)
+
+
+async def _load_menu(update, context, session):
+    try:
+        await _publish_menu(update, context, session)
+    finally:
+        context.user_data.pop(LOADING_KEY, None)
+
+
+async def _publish_menu(update, context, session):
+    menu = {"session": session, "owner": update.effective_user.id,
+            "token": secrets.token_hex(8), "offset": 0}
+    try:
+        plan, _ = await _fresh_plan(context, "all")
+    except Exception:
+        log.warning("Cannot prepare topic picker", exc_info=True)
+        await update.message.reply_text("Не удалось получить полный список MAX. Повтори /chats позже.")
+        return
+    if not _authorized(update, context):
+        return
+    if not _connected(context.bot_data.get("max_client"), menu):
+        await update.message.reply_text("Соединение MAX изменилось. Повтори /chats.")
+        return
+    search = " ".join(context.args or []).strip().casefold()
+    choices = [row for row in plan if search in row[2].casefold() or search in str(row[0])]
+    if not choices:
+        await update.message.reply_text("Подходящих чатов без топика нет. Все известные чаты доступны в /list.")
+        return
+    menu["choices"] = sorted(choices, key=lambda row: (row[2].casefold(), row[0]))
+    text, markup = _page(menu)
+    sent = await update.message.reply_text(text, reply_markup=markup)
+    menu.update(message_id=sent.message_id, until=time.monotonic() + TTL)
+    context.user_data[MENU_KEY] = menu
+
+
+async def choose(update, context):
+    query = update.callback_query
+    if not query:
+        return
+    menu = context.user_data.get(MENU_KEY) if _authorized(update, context) else None
+    data = (query.data or "").split(":")
+    if (not menu or len(data) != 3 or data[0] != "tpick" or data[2] != menu["token"]
+            or update.effective_user.id != menu["owner"]
+            or getattr(query.message, "message_id", None) != menu["message_id"]
+            or time.monotonic() >= menu["until"]
+            or not _connected(context.bot_data.get("max_client"), menu)):
+        await query.answer("Меню недоступно. Повтори /chats.", show_alert=True)
+        return
+    action = data[1]
+    start = menu["offset"]
+    choices = menu["choices"]
+    if action == "cancel":
+        context.user_data.pop(MENU_KEY, None)
+        await query.answer()
+        await query.edit_message_text("Выбор отменён.")
+        return
+    if action in ("prev", "next"):
+        offset = start + (PAGE_SIZE if action == "next" else -PAGE_SIZE)
+        if not 0 <= offset < len(choices):
+            await query.answer("Страница недоступна.")
+            return
+        page = dict(menu, offset=offset, token=secrets.token_hex(8))
+        text, markup = _page(page)
+        await query.answer()
+        await query.edit_message_text(text, reply_markup=markup)
+        context.user_data[MENU_KEY] = page
+        return
+    visible = choices[start:start + PAGE_SIZE]
+    if action not in (str(i) for i in range(len(visible))):
+        await query.answer("Выбери чат на текущей странице.")
+        return
+    current = context.bot_data.get(KEY)
+    if current and (current["running"] or time.monotonic() < current["until"]):
+        await query.answer("Уже есть запрос на создание топиков. Заверши его или отмени.", show_alert=True)
+        return
+    # A separate, freshly issued confirmation is required even for one chat.
+    cid, target, title = visible[int(action)]
+    token = secrets.token_hex(8)
+    context.user_data.pop(MENU_KEY, None)
+    await query.answer()
+    await query.edit_message_text(
+        f"Создать один топик «{' '.join(title.split())}»?\n"
+        f"Чат MAX · {cid}\nГруппа Telegram · {target}\nИстория не загружается.",
+        reply_markup=_keyboard(token, "Создать топик"), disable_web_page_preview=True,
+    )
+    context.bot_data[KEY] = {
+        "owner": menu["owner"], "token": token, "until": menu["until"], "mode": "all",
+        "session": menu["session"], "message_id": menu["message_id"],
+        "plan": [(cid, target, title)], "running": False, "cancel": asyncio.Event(),
+    }
 
 
 async def command(update, context):
@@ -148,9 +292,10 @@ async def callback(update, context):
         return
     state = context.bot_data.get(KEY)
     data = (query.data or "").split(":")
-    if (not _authorized(update, context) or not state or len(data) != 3
+    if (not _authorized(update, context) or not state or len(data) != 3 or data[0] != "tsync"
             or data[2] != state["token"] or state["owner"] != update.effective_user.id
-            or (not state["running"] and time.monotonic() > state["until"])):
+            or ("message_id" in state and getattr(query.message, "message_id", None) != state["message_id"])
+            or (not state["running"] and time.monotonic() >= state["until"])):
         await query.answer("Подтверждение недоступно.", show_alert=True)
         return
     action = data[1]
@@ -164,6 +309,10 @@ async def callback(update, context):
         return
     if action != "go" or state["running"]:
         await query.answer("Синхронизация уже выполняется.")
+        return
+    if "session" in state and not _connected(context.bot_data.get("max_client"), state):
+        context.bot_data.pop(KEY, None)
+        await query.answer("Соединение MAX изменилось. Повтори /chats.", show_alert=True)
         return
     state["running"] = True
     try:
@@ -194,10 +343,11 @@ async def _run(query, context, state):
         fresh_routes = {(cid, tg): title for cid, tg, title in fresh}
         from app.tg_handler import post_topic_intro
         for index, (cid, target, title) in enumerate(state["plan"], 1):
-            if cancel.is_set() or not client.is_connected or time.monotonic() >= deadline:
+            if cancel.is_set() or not _connected(client, state) or time.monotonic() >= deadline:
                 reason = "Остановлено (отмена, отключение или лимит времени)."
                 break
-            if (cid, target) not in fresh_routes:
+            if ((cid, target) not in fresh_routes
+                    or ("session" in state and fresh_routes[cid, target] != title)):
                 counts["skipped"] += 1
                 continue
             title = fresh_routes[(cid, target)]
@@ -208,7 +358,7 @@ async def _run(query, context, state):
                     if store.get_topic(cid) is not None:
                         counts["skipped"] += 1
                         continue
-                    if cancel.is_set() or not client.is_connected:
+                    if cancel.is_set() or not _connected(client, state):
                         reason = "Остановлено."
                         break
                     try:
@@ -228,6 +378,9 @@ async def _run(query, context, state):
                             break
                         except asyncio.TimeoutError:
                             pass
+                        if cancel.is_set() or not _connected(client, state):
+                            reason = "Остановлено."
+                            break
                         topic = await context.bot.create_forum_topic(
                             chat_id=target, name=title, read_timeout=20,
                             write_timeout=20, connect_timeout=10, pool_timeout=10,

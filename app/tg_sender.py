@@ -640,8 +640,8 @@ class TelegramSender:
         message_thread_id: int | None = None,
         chat_id: str | int | None = None,
     ):
-        """Send photos/videos or documents as Telegram albums, max 10 per
-        group. Returns the last sent Message (so callers can track it for
+        """Send photos/videos or documents in groups of 2–10, or singly
+        after size filtering. Returns the last sent Message (for
         read-receipt mirroring, same as plain text sends), or None if every
         chunk failed to send."""
         caption = self._truncate_caption(caption)
@@ -649,8 +649,20 @@ class TelegramSender:
         last_message = None
         items = [item for item in items
                  if not self._too_large(item[1], f"album item {item[2]!r}")]
-        for offset in range(0, len(items), 10):
-            chunk = items[offset:offset + 10]
+        if len(items) == 1:
+            kind, data, filename = items[0]
+            send_one = {"photo": self.send_photo, "video": self.send_video,
+                        "document": self.send_document}[kind]
+            return await send_one(data, caption=caption, filename=filename,
+                                  message_thread_id=message_thread_id, chat_id=target)
+
+        offset = 0
+        while offset < len(items):
+            # Telegram rejects single-item albums. Leave a pair for the
+            # last request when ten items would leave just one behind.
+            size = 9 if len(items) - offset == 11 else 10
+            chunk = items[offset:offset + size]
+            offset += len(chunk)
 
             def build_media():
                 media = []
@@ -677,4 +689,5 @@ class TelegramSender:
             )
             if result:
                 last_message = result[-1]
+                caption = None
         return last_message
