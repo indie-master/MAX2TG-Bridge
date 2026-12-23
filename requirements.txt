@@ -6,7 +6,7 @@ python-dotenv>=1.0.0
 httpx[socks]>=0.24.0
 Pillow>=10.0.0
 aiosqlite==0.22.1
-pydantic==2.13.5
+pydantic==2.14.4
 # Ships an ffmpeg binary, used to repackage Telegram voice notes into the
 # container MAX accepts (see app/pymax_client.py). A system ffmpeg is
 # preferred when present — the wheel here is glibc-linked, so on the
