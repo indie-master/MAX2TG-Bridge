@@ -674,18 +674,11 @@ async def _upload_media_by_spec(bot, spec: dict, max_client, max_chat_id, max_up
             return await max_client.upload_photo(gif, chat_id=max_chat_id,
                                                  filename="sticker.gif", mimetype="image/gif")
         if spec.get("mimetype") == "image/webp":
-            try:
-                from PIL import Image
-                with Image.open(io.BytesIO(data)) as im:
-                    if im.width * im.height > 4_000_000:
-                        raise ValueError("sticker too large")
-                    out = io.BytesIO()
-                    im.convert("RGBA").save(out, format="PNG")
-                    if out.tell() <= max_upload_bytes:
-                        return await max_client.upload_photo(out.getvalue(), chat_id=max_chat_id,
-                                                             filename="sticker.png", mimetype="image/png")
-            except (OSError, ValueError):
-                pass
+            from app.sticker_convert import sticker_to_png
+            png = await sticker_to_png(data, max_upload_bytes)
+            if png:
+                return await max_client.upload_photo(png, chat_id=max_chat_id,
+                                                     filename="sticker.png", mimetype="image/png")
         return await max_client.upload_file(data, chat_id=max_chat_id,
                                             filename=spec.get("filename") or "sticker",
                                             mimetype=spec.get("mimetype") or "application/octet-stream")

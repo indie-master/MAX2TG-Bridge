@@ -2,8 +2,6 @@ name: RC full security audit
 on:
   push:
     branches: ['security/rc-1.2.0-full-audit']
-  pull_request:
-    branches: ['release/v1.2.0-rc.1']
 permissions:
   contents: read
 concurrency:
@@ -43,6 +41,12 @@ jobs:
           docker run --rm --network none max2tg-audit:local python -m pip check
           docker run --rm --network none max2tg-audit:local python -c 'import os, pathlib, sqlite3; assert os.getuid() == 10001; pathlib.Path("/app/logs/check").write_text("ok"); db = sqlite3.connect("/app/state/check.sqlite"); db.execute("create table probe (id integer)"); db.commit(); db.close()'
           docker run --rm --network none max2tg-audit:local sh -c 'find /usr/local -iname "*setuptools*" -print' > audit/setuptools-paths.txt
+          sudo install -d -m 0700 -o 10001 -g 10001 "$RUNNER_TEMP/bridge-state" "$RUNNER_TEMP/bridge-logs"
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --mount "type=bind,src=$RUNNER_TEMP/bridge-state,dst=/app/state" \
+            --mount "type=bind,src=$RUNNER_TEMP/bridge-logs,dst=/app/logs" \
+            max2tg-audit:local python -c 'import os,pathlib,sqlite3; assert os.getuid()==10001; pathlib.Path("/app/logs/check").write_text("ok"); db=sqlite3.connect("/app/state/check.sqlite"); db.execute("create table test (id integer)"); db.commit(); db.close()'
+          sudo rm -rf -- "$RUNNER_TEMP/bridge-state" "$RUNNER_TEMP/bridge-logs"
           docker run --rm --network none max2tg-audit:local python -m pip freeze --all > audit/resolved.txt
           docker run --rm --network none max2tg-audit:local dpkg-query -W > audit/os-packages.txt
           docker run --rm --network none max2tg-audit:local ffmpeg -version > audit/ffmpeg.txt

@@ -8,6 +8,7 @@ import json
 import math
 import os
 import resource
+import shutil
 import sys
 import tempfile
 from PIL import Image
@@ -80,10 +81,18 @@ def render_tgs(data):
             lib.lottie_animation_destroy(handle)
 
 
-async def sticker_to_gif(data, mime, limit):
-    if not data or len(data)>MAX_INPUT:
-        return None
-    if mime not in ("application/x-tgsticker","video/webm"):
+def render_webp(data):
+    """Decode only WebP, in the resource-limited worker."""
+    with Image.open(io.BytesIO(data), formats=("WEBP",)) as image:
+        if image.width * image.height > 4_000_000:
+            raise ValueError("sticker too large")
+        out = io.BytesIO()
+        image.convert("RGBA").save(out, format="PNG")
+        return out.getvalue()
+
+
+async def _convert(data, mime, limit):
+    if not data or len(data)>MAX_INPUT or limit <= 0:
         return None
     cmd = [sys.executable,"-m","app.sticker_convert",mime]
     proc = await asyncio.create_subprocess_exec(*cmd,stdin=asyncio.subprocess.PIPE,
@@ -100,7 +109,23 @@ async def sticker_to_gif(data, mime, limit):
         if isinstance(exc,asyncio.CancelledError):
             raise
         return None
-    if proc.returncode or not result.startswith((b"GIF87a",b"GIF89a")) or len(result)>min(limit,MAX_OUTPUT):
+    if proc.returncode or len(result)>min(limit,MAX_OUTPUT):
+        return None
+    return result
+
+
+async def sticker_to_png(data, limit):
+    result = await _convert(data, "image/webp", limit)
+    if result and result.startswith(b"\x89PNG\r\n\x1a\n"):
+        return result
+    return None
+
+
+async def sticker_to_gif(data, mime, limit):
+    if mime not in ("application/x-tgsticker","video/webm"):
+        return None
+    result = await _convert(data, mime, limit)
+    if not result or not result.startswith((b"GIF87a", b"GIF89a")):
         return None
     try:
         with Image.open(io.BytesIO(result)) as im:
@@ -118,7 +143,10 @@ if __name__ == "__main__":
     resource.setrlimit(resource.RLIMIT_CPU,(15,15))
     resource.setrlimit(resource.RLIMIT_AS,(512*1024*1024,512*1024*1024))
     if len(sys.argv)==2 and sys.argv[1]=="video/webm":
-        os.execvp("ffmpeg",["ffmpeg","-nostdin","-hide_banner","-loglevel","error",
+        executable = shutil.which("ffmpeg")
+        if not executable:
+            raise SystemExit(2)
+        os.execv(os.path.realpath(executable),["ffmpeg","-nostdin","-hide_banner","-loglevel","error",
             "-threads","1","-filter_threads","1","-max_alloc","67108864",
             "-protocol_whitelist","pipe","-f","webm","-i","pipe:0","-t","3.1",
             "-vf","fps=15,scale=256:256:force_original_aspect_ratio=decrease:flags=lanczos",
@@ -126,7 +154,14 @@ if __name__ == "__main__":
     data = sys.stdin.buffer.read(MAX_INPUT+1)
     if len(data)>MAX_INPUT:
         raise SystemExit(2)
-    result = render_tgs(data)
+    if len(sys.argv)!=2:
+        raise SystemExit(2)
+    if sys.argv[1]=="image/webp":
+        result = render_webp(data)
+    elif sys.argv[1]=="application/x-tgsticker":
+        result = render_tgs(data)
+    else:
+        raise SystemExit(2)
     if len(result)>MAX_OUTPUT:
         raise SystemExit(2)
     sys.stdout.buffer.write(result)
