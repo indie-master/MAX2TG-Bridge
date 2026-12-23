@@ -2,6 +2,9 @@ services:
   max2tg:
     image: ghcr.io/indie-master/max2tg-bridge:${MAX2TG_VERSION:-latest}
     restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
     env_file: .env
     environment:
       LOG_DIR: /app/logs
