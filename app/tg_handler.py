@@ -1782,8 +1782,8 @@ async def _cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 # Best-effort fetch contact name now.
                 try:
                     await max_client.fetch_contacts([peer_id])
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log.debug("Contact lookup failed: %s", type(exc).__name__)
                 title = resolver.user_name(peer_id)
     if not title or title == str(chat_id):
         title = str(chat_id)
@@ -2219,8 +2219,8 @@ async def _on_del_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if parts[:2] == ["del", "cancel"]:
         try:
             await query.edit_message_text("Отменено.")
-        except Exception:
-            pass
+        except Exception as exc:
+            log.debug("Topic callback update failed: %s", type(exc).__name__)
         return
 
     if len(parts) != 5 or parts[0] != "del" or parts[1] != "ok":
@@ -2251,8 +2251,8 @@ async def _on_del_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await query.edit_message_text(
                 f"⚠️ Связь снята, но удалить топик не получилось: {exc}"
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            log.debug("Topic callback update failed: %s", type(exc).__name__)
         return
 
     log.info("/del: removed topic thread=%s for max_chat_id=%s",

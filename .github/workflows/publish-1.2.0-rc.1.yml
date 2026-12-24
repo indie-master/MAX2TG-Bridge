@@ -1,131 +1,15 @@
-name: Publish 1.2.0-rc.1 candidate
+name: Candidate security gate (publication on hold)
 on:
-  push:
-    branches: ['release/v1.2.0-rc.1']
+  workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: publish-1.2.0-rc.1
-  cancel-in-progress: false
 jobs:
-  build:
-    if: github.repository == 'indie-master/MAX2TG-Bridge' && github.ref == 'refs/heads/release/v1.2.0-rc.1'
-    permissions:
-      contents: read
-      packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: amd64
-          - runner: ubuntu-24.04-arm
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
-    env:
-      IMAGE: ghcr.io/indie-master/max2tg-bridge
-      ARCH: ${{ matrix.arch }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Verify candidate scope
-        run: |
-          set -euo pipefail
-          test "$(cat VERSION)" = "1.2.0-rc.1"
-          bash -n scripts/upgrade.sh
-      - name: Offline regression and runtime
-        run: |
-          set -euo pipefail
-          docker build --progress=plain --target test .
-          docker build --target runtime \
-            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --label "org.opencontainers.image.version=1.2.0-rc.1" \
-            -t "$IMAGE:rc-$GITHUB_SHA-$ARCH" .
-          docker run --rm --network none "$IMAGE:rc-$GITHUB_SHA-$ARCH" python -m pip check
-          docker run --rm --network none --entrypoint python "$IMAGE:rc-$GITHUB_SHA-$ARCH" -m pip freeze --all > resolved.txt
-          test -s resolved.txt
-      - name: Audit resolved Python packages
-        run: |
-          set -euo pipefail
-          python3 -m venv "$RUNNER_TEMP/pip-audit-venv"
-          "$RUNNER_TEMP/pip-audit-venv/bin/pip" install --disable-pip-version-check 'pip-audit==2.10.1'
-          "$RUNNER_TEMP/pip-audit-venv/bin/pip-audit" --strict --no-deps --disable-pip \
-            --progress-spinner off --requirement resolved.txt --format json --output audit.json
-      - name: Summarize audit results
-        if: always()
-        run: |
-          set -euo pipefail
-          if [ ! -s audit.json ]; then
-            echo "Audit report unavailable."
-            exit 1
-          fi
-          python3 - <<'PYTHON'
-          import json
-          import os
-          from pathlib import Path
-
-          report = json.loads(Path("audit.json").read_text())
-          packages = report["dependencies"]
-          findings = sorted({
-              (pkg["name"], pkg["version"], vuln["id"], ", ".join(vuln["fix_versions"]) or "none")
-              for pkg in packages for vuln in pkg.get("vulns", [])
-          })
-          skipped = sorted(pkg["name"] for pkg in packages if pkg.get("skip_reason"))
-          summary = [f"Packages: {len(packages)} | Unique findings: {len(findings)} | Skipped: {len(skipped)}"]
-          summary += [f"{name} {version}: {vuln} (fixed: {fixed})" for name, version, vuln, fixed in findings]
-          summary += [f"Skipped: {name}" for name in skipped]
-          text = "\n".join(summary)
-          print(text)
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
-              output.write(text + "\n")
-          if skipped or findings:
-              raise SystemExit(1)
-          PYTHON
-      - name: Save resolved inventory and audit
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: rc-audit-${{ matrix.arch }}
-          path: |
-            resolved.txt
-            audit.json
-          if-no-files-found: warn
-      - name: Push verified architecture image
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$IMAGE:rc-$GITHUB_SHA-$ARCH"
-  publish:
-    if: github.repository == 'indie-master/MAX2TG-Bridge' && github.ref == 'refs/heads/release/v1.2.0-rc.1'
-    needs: build
+  audit:
+    uses: ./.github/workflows/rc-full-security-audit.yml
+  publication-hold:
+    needs: audit
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      packages: write
-    env:
-      IMAGE: ghcr.io/indie-master/max2tg-bridge
-      VERSION: 1.2.0-rc.1
-      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Publish candidate only
-        run: |
-          set -euo pipefail
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          if docker buildx imagetools inspect --raw "$IMAGE:$VERSION" > existing.json 2> error.log; then
-            echo 'Candidate tag already exists; refusing to overwrite.' >&2
-            exit 1
-          fi
-          if ! grep -Eiq 'manifest unknown|not found' error.log; then
-            cat error.log >&2
-            exit 1
-          fi
-          docker buildx imagetools create -t "$IMAGE:$VERSION" \
-            "$IMAGE:rc-$GITHUB_SHA-amd64" "$IMAGE:rc-$GITHUB_SHA-arm64"
-          docker buildx imagetools inspect --raw "$IMAGE:$VERSION" > manifest.json
-          jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64","arm64"]' manifest.json
-          docker buildx imagetools inspect "$IMAGE:$VERSION"
+      - run: |
+          echo "::error::Publication is on hold pending separate approval and reviewed corresponding-source distribution."
+          exit 1

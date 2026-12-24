@@ -1,4 +1,5 @@
-FROM python:3.12-slim-trixie AS python-base
+ARG PYTHON_BASE=python:3.12-slim-trixie
+FROM ${PYTHON_BASE} AS python-base
 # Keep the installer patched in both build and runtime layers.
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* \
     && python -m pip install --no-cache-dir --upgrade pip==26.3.1
@@ -9,7 +10,7 @@ WORKDIR /app
 # Build the official Pillow 13.0.0 source with the upstream security backport.
 # The toolchain and isolated build environment never enter the runtime image.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc g++ patch libjpeg62-turbo-dev zlib1g-dev libwebp-dev libtiff-dev \
+    gcc g++ patch libjpeg62-turbo-dev zlib1g-dev libwebp-dev \
     libopenjp2-7-dev libfreetype6-dev liblcms2-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY security/patches/pillow-cve-2026-137940.patch /tmp/pillow.patch
@@ -21,7 +22,7 @@ RUN set -eu; \
     tar -xzf /tmp/pillow-13.0.0.tar.gz -C /tmp; \
     cd /tmp/pillow-13.0.0; \
     patch --batch --forward --fuzz=0 -p1 < /tmp/pillow.patch; \
-    /tmp/pillow-build/bin/pip wheel --no-deps --no-build-isolation --no-cache-dir -C parallel=2 -w /tmp/pillow-wheel .; \
+    /tmp/pillow-build/bin/pip wheel --no-deps --no-build-isolation --no-cache-dir -C parallel=2 -C tiff=disable -w /tmp/pillow-wheel .; \
     python -m pip install --no-cache-dir --no-index --find-links /tmp/pillow-wheel Pillow==13.0.0; \
     rm -rf /tmp/pillow-build /tmp/pillow-wheel /tmp/pillow-13.0.0*
 COPY requirements.txt .
@@ -39,7 +40,7 @@ RUN set -eu; \
     mkdir /tmp/ffmpeg-src; \
     cd /tmp/ffmpeg-src; \
     apt-get source "ffmpeg=${FFMPEG_DEBIAN_VERSION}"; \
-    src="$(find . -maxdepth 1 -type d -name 'ffmpeg-*' -print -quit)"; \
+    src="$(find /tmp/ffmpeg-src -maxdepth 1 -type d -name 'ffmpeg-*' -print -quit)"; \
     test -n "$src"; cd "$src"; \
     test "$(dpkg-parsechangelog -S Version)" = "$FFMPEG_DEBIAN_VERSION"; \
     ./configure --prefix=/usr/local --disable-autodetect --disable-everything \
@@ -50,7 +51,14 @@ RUN set -eu; \
       --enable-decoder=opus,vp8,vp9,wrapped_avframe,pcm_s16le --enable-parser=opus,vp8,vp9 \
       --enable-encoder=libopus,gif,libvpx_vp9 --enable-bsf=vp9_superframe --enable-libopus --enable-libvpx \
       --enable-filter=scale,fps,format,aformat,aresample,anull,null,trim,atrim,sine,testsrc2; \
+    mkdir -p /tmp/ffmpeg-corresponding-source; \
+    cp /tmp/ffmpeg-src/*.dsc /tmp/ffmpeg-src/*.tar.* /tmp/ffmpeg-corresponding-source/; \
+    cp COPYING.LGPLv2.1 COPYING.LGPLv3 LICENSE.md /tmp/ffmpeg-corresponding-source/; \
     make -j2 ffmpeg; \
+    ./ffmpeg -buildconf > /tmp/ffmpeg-corresponding-source/buildconf.txt 2>&1; \
+    ./ffmpeg -L > /tmp/ffmpeg-corresponding-source/license.txt 2>&1; \
+    grep -qi 'Lesser General Public License' /tmp/ffmpeg-corresponding-source/license.txt; \
+    cd /tmp/ffmpeg-corresponding-source; sha256sum * > SHA256SUMS; cd "$src"; \
     install -D -m 0755 ffmpeg /tmp/ffmpeg-pkg/usr/local/bin/ffmpeg; \
     install -D -m 0644 debian/copyright /tmp/ffmpeg-pkg/usr/share/doc/max2tg-ffmpeg-minimal/copyright; \
     mkdir -p /tmp/ffmpeg-pkg/DEBIAN; \
@@ -61,11 +69,14 @@ RUN set -eu; \
       > /tmp/ffmpeg-pkg/DEBIAN/control; \
     dpkg-deb --root-owner-group --build /tmp/ffmpeg-pkg /tmp/max2tg-ffmpeg-minimal.deb
 
+FROM scratch AS ffmpeg-source
+COPY --from=ffmpeg-builder /tmp/ffmpeg-corresponding-source/ /
+
 FROM python-base AS base
 ENV MALLOC_ARENA_MAX=2 PYTHONUNBUFFERED=1
 COPY --from=ffmpeg-builder /tmp/max2tg-ffmpeg-minimal.deb /tmp/max2tg-ffmpeg-minimal.deb
 RUN apt-get update && apt-get install -y --no-install-recommends /tmp/max2tg-ffmpeg-minimal.deb librlottie0-1 libjpeg62-turbo zlib1g libwebp7 libwebpdemux2 libwebpmux3 \
-    libtiff6 libopenjp2-7 libfreetype6 liblcms2-2 \
+    libopenjp2-7 libfreetype6 liblcms2-2 \
     && rm -rf /var/lib/apt/lists/* /tmp/max2tg-ffmpeg-minimal.deb \
     && ffmpeg -version && ldd /usr/local/bin/ffmpeg
 WORKDIR /app
@@ -78,10 +89,8 @@ FROM base AS test
 COPY tests /app/tests
 COPY conftest.py pytest.ini /app/
 RUN pip install --no-cache-dir pytest pytest-asyncio pytest-timeout
-# pytest can finish while upstream tests leave an aiosqlite worker alive.
-# Preserve the actual pytest return code, bypass only interpreter shutdown,
-# and bound the whole suite in case pytest itself fails to return.
-RUN --network=none timeout -k 5s 90s python -c "import os, sys, pytest; rc = pytest.main(['-q', '--timeout=45']); sys.stdout.flush(); sys.stderr.flush(); os._exit(int(rc))"
+# Require normal interpreter shutdown: leaked workers must fail CI.
+RUN --network=none timeout -k 5s 120s python -m pytest -q --timeout=45
 
 FROM base AS runtime
 RUN groupadd --gid 10001 max2tg && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin max2tg \

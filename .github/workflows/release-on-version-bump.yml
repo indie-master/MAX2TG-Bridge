@@ -26,8 +26,18 @@ jobs:
           [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
-  build:
+  security-audit:
     needs: version
+    uses: ./.github/workflows/rc-full-security-audit.yml
+  publication-hold:
+    needs: security-audit
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          echo "::error::Publication is on hold pending separate approval and reviewed corresponding-source distribution."
+          exit 1
+  build:
+    needs: [version, publication-hold]
     strategy:
       fail-fast: false
       matrix:
