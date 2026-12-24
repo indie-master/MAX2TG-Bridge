@@ -7,6 +7,7 @@ without raising.
 from unittest.mock import AsyncMock, MagicMock
 
 from app.max_listener import configure_pymax_client
+from app.tg_sender import TelegramSender
 from app.outbox import MAX_TO_TG, Outbox
 from app.pymax_client import MaxMessage
 
@@ -83,9 +84,20 @@ class _FakePyMaxClient:
         return await box.tg_message_for(max_chat_id, max_message_id, tg_chat_id)
 
 
+def _mock_sender():
+    sender = MagicMock(spec=TelegramSender)
+    sender.topic_store = MagicMock()
+    sender.topic_store.get_topic.return_value = 5
+    sender.ensure_topic.return_value = 5
+    sender.resolve_chat_id.return_value = "-100999"
+    sender.send.return_value = MagicMock(message_id=1)
+    sender.bot = MagicMock()
+    return sender
+
+
 def _make_client(sender=None):
     if sender is None:
-        sender = AsyncMock()
+        sender = _mock_sender()
     client = _FakePyMaxClient()
     configure_pymax_client(client, sender)
     client.outbox = Outbox(":memory:")
@@ -114,7 +126,7 @@ class TestHandleMessageOutbox:
     async def test_bridge_echo_never_touches_the_outbox(self):
         """An echo of our own bridged message isn't a real inbound
         message — nothing to persist or retry."""
-        sender = AsyncMock()
+        sender = _mock_sender()
         client = _FakePyMaxClient()
         client.is_bridge_echo = lambda msg: True
         configure_pymax_client(client, sender)
@@ -129,7 +141,7 @@ class TestHandleMessageOutbox:
     async def test_delivery_exception_keeps_item_queued(self):
         """If forwarding blows up (e.g. Telegram totally unreachable), the
         message must stay in the outbox for a later retry, not vanish."""
-        sender = AsyncMock()
+        sender = _mock_sender()
         sender.send = AsyncMock(side_effect=RuntimeError("network down"))
         client, sender = _make_client(sender=sender)
         msg = _make_message()
@@ -143,7 +155,7 @@ class TestHandleMessageOutbox:
         assert "network down" in items[0].last_error
 
     async def test_queued_item_payload_round_trips_to_the_same_message(self):
-        sender = AsyncMock()
+        sender = _mock_sender()
         sender.send = AsyncMock(side_effect=RuntimeError("boom"))
         client, sender = _make_client(sender=sender)
         msg = _make_message(chat_id=99, text="важное сообщение")
@@ -161,7 +173,7 @@ class TestHandleMessageOutbox:
 
     async def test_redeliver_max_message_can_resend_a_queued_item(self):
         """What the background retry loop actually calls."""
-        sender = AsyncMock()
+        sender = _mock_sender()
         sender.send = AsyncMock(side_effect=[RuntimeError("boom"), MagicMock(message_id=1)])
         client, sender = _make_client(sender=sender)
         msg = _make_message()

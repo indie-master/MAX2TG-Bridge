@@ -2,6 +2,8 @@ name: RC full security audit
 on:
   push:
     branches: ['security/rc-1.2.0-integration']
+  pull_request:
+    branches: [main]
   workflow_call:
   workflow_dispatch:
 permissions:
@@ -47,7 +49,7 @@ jobs:
           mkdir -p audit
           docker build --build-arg "PYTHON_BASE=$PYTHON_BASE" --progress=plain --target runtime -t max2tg-audit:local .
           docker image inspect --format '{{.Id}} {{.Architecture}}' max2tg-audit:local > audit/image.txt
-          docker run --rm --network none max2tg-audit:local python -m pip check
+          docker run --rm --network none max2tg-audit:local python -c "from importlib.util import find_spec; assert find_spec('pip') is None and find_spec('ensurepip') is None; import pymax, pydantic_core._pydantic_core; from app.pymax_client import PyMaxClient"
           docker run --rm --network none max2tg-audit:local python -c 'import os, pathlib, sqlite3; assert os.getuid() == 10001; pathlib.Path("/app/logs/check").write_text("ok"); db = sqlite3.connect("/app/state/check.sqlite"); db.execute("create table probe (id integer)"); db.commit(); db.close()'
           docker run --rm --network none --user 0 max2tg-audit:local sh -c 'find / -xdev -iname "*setuptools*" -print' > audit/setuptools-paths.txt
           docker image inspect --format '{{json .RootFS.Layers}}' max2tg-audit:local > audit/layers.json
@@ -59,7 +61,9 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/bridge-logs,dst=/app/logs" \
             max2tg-audit:local python -c 'import os,pathlib,sqlite3; assert os.getuid()==10001; pathlib.Path("/app/logs/check").write_text("ok"); db=sqlite3.connect("/app/state/check.sqlite"); db.execute("create table test (id integer)"); db.commit(); db.close()'
           sudo rm -rf -- "$RUNNER_TEMP/bridge-state" "$RUNNER_TEMP/bridge-logs"
-          docker run --rm --network none max2tg-audit:local python -m pip freeze --all > audit/resolved.txt
+          docker run --rm --network none max2tg-audit:local python -c 'from importlib.metadata import distributions; print("\n".join(sorted(d.metadata["Name"]+"=="+d.version for d in distributions())))' > audit/resolved.txt
+          test -s audit/resolved.txt
+          ! grep -Eiq '^pip==' audit/resolved.txt
           docker run --rm --network none max2tg-audit:local dpkg-query -W > audit/os-packages.txt
           docker run --rm --network none max2tg-audit:local ffmpeg -version > audit/ffmpeg.txt
           docker run --rm --network none max2tg-audit:local dpkg-query -s max2tg-ffmpeg-minimal > audit/ffmpeg-package.txt

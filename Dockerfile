@@ -93,6 +93,14 @@ RUN pip install --no-cache-dir pytest pytest-asyncio pytest-timeout
 RUN --network=none timeout -k 5s 120s python -m pytest -q --timeout=45
 
 FROM base AS runtime
+# pip is a build-time tool, including its vendored setuptools code.
+# Check dependencies first, ensure no runtime package declares pip, then
+# uninstall the actual tool (not only its metadata) and bootstrap wheel.
+RUN python -m pip check \
+    && python -c "from importlib.metadata import distributions; from pip._vendor.packaging.requirements import Requirement; assert not any(req.name.lower() == 'pip' and (req.marker is None or req.marker.evaluate({'extra': ''})) for req in (Requirement(r) for d in distributions() for r in (d.requires or [])))" \
+    && python -m pip uninstall -y pip \
+    && rm -rf /usr/local/lib/python3.12/ensurepip \
+    && python -c "from importlib.util import find_spec; assert find_spec('pip') is None and find_spec('ensurepip') is None; import pymax, pydantic_core._pydantic_core; from app.pymax_client import PyMaxClient"
 RUN groupadd --gid 10001 max2tg && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin max2tg \
     && install -d -m 0700 -o 10001 -g 10001 /app/state /app/logs
 ENV HOME=/home/max2tg

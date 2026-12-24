@@ -122,3 +122,33 @@ setuptools; происхождение в runtime требует отдельн�
 Bandit: 2 LOW вместо 7, конфигурация и секреты PASS. Native runtime не дошёл
 до pytest из-за ошибки выбора каталога FFmpeg: find включил сам каталог
 ffmpeg-src. Исправлено посредством -mindepth 1; необходим повторный CI.
+
+### Второй интеграционный прогон
+
+[CI 51563350428](https://github.com/indie-master/MAX2TG-Bridge/actions/runs/51563350428):
+amd64 и arm64 — 903 теста и 5 subtests PASS на каждой архитектуре,
+нормальное завершение pytest без os._exit. Предупреждения SQLite исчезли,
+остались пять RuntimeWarning от AsyncMock. Реальный runtime и проверки
+прав доступа PASS; обе сборки экспортировали точный исходник FFmpeg и
+подтвердили LGPL 2.1-or-later. Артефакты: amd64 17758916725, arm64 17759311491.
+
+Trivy: 321 пара, 220 уникальных ID (0 CRITICAL, 17 HIGH, 75 MEDIUM, 55 LOW,
+73 UNKNOWN) на обеих архитектурах. LibTIFF отсутствует. Pip-audit по-прежнему
+показывает CVE-2026-137940; [advisory](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+не указывает выпущенную исправленную версию. Gate FAIL.
+
+Setuptools 70.3.0 обнаружен только как AnalyzedBy=sbom в слое установки pip
+(слой не входит в родительский образ). Pip включает часть setuptools в
+vendored pkg_resources; см. [обсуждение Trivy](https://github.com/aquasecurity/trivy/discussions/11259).
+Новый вариант runtime удаляет pip целиком обычным uninstall, а также
+ensurepip с установочным wheel; не удаляет только метаданные и не вводит
+исключения. Проверка зависимостей выполняется до удаления pip и
+дополнительно проверяется отсутствие активной runtime-зависимости от pip.
+Финальный образ проверяется по импортам и инвентарю importlib.metadata.
+Установка пакетов внутри production-контейнера больше не поддерживается;
+обновление должно выполняться пересборкой образа. Верификация — следующий CI.
+
+Новые исправления тестовых mock-объектов и триггер security gate на PR в main
+входят в следующий прогон. Правила GitHub main пока требуют только
+Offline regression (amd64/arm64), см. ruleset 29431201. Добавление Required
+security gate в ruleset должно согласовываться отдельно.

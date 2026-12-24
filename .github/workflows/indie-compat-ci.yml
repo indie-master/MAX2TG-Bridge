@@ -40,4 +40,4 @@ jobs:
           rm .env
       - run: docker build --progress=plain --target test -t max2tg-compat-test .
       - run: docker build --progress=plain --target runtime -t max2tg-compat-runtime .
-      - run: docker run --rm --network none max2tg-compat-runtime python -m pip check
+      - run: docker run --rm --network none max2tg-compat-runtime python -c "from importlib.util import find_spec; assert find_spec('pip') is None; import pymax, pydantic_core._pydantic_core; from app.pymax_client import PyMaxClient"
