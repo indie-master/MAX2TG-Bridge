@@ -318,10 +318,8 @@ _VOICE_UPLOAD_FORMATS = (
 def _ffmpeg_executable() -> str | None:
     """Path to an ffmpeg binary, or ``None`` if there isn't one.
 
-    Prefers a system ffmpeg: the ``imageio-ffmpeg`` wheel's binary is
-    glibc-linked and will not run on the musl-based Docker image, which
-    installs ffmpeg through apk instead. On a plain host install (no
-    container) the wheel is what supplies it.
+    The Docker image uses the distro-managed ffmpeg. On a plain host,
+    an independently installed imageio-ffmpeg wheel is an optional fallback.
     """
     import shutil
 
@@ -352,31 +350,37 @@ async def _transcode_audio(body: bytes, args: list[str]) -> bytes | None:
         log.warning("ffmpeg is not available, sending the recording as-is")
         return None
 
+    # Telegram voice notes are Ogg/Opus. Do not auto-probe arbitrary
+    # containers or let the decoder resolve network URLs or local files.
+    max_output = 64 * 1024 * 1024
     try:
         proc = await asyncio.create_subprocess_exec(
-            executable, "-hide_banner", "-loglevel", "error",
-            "-i", "pipe:0", *args, "pipe:1",
+            executable, "-nostdin", "-hide_banner", "-loglevel", "error",
+            "-threads", "1", "-filter_threads", "1", "-max_alloc", "67108864",
+            "-protocol_whitelist", "pipe", "-f", "ogg", "-c:a", "opus",
+            "-i", "pipe:0", "-map", "0:a:0", "-map_metadata", "-1",
+            "-vn", "-sn", "-dn", *args, "-fs", str(max_output), "pipe:1",
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
         )
     except (FileNotFoundError, OSError) as e:
         log.warning("ffmpeg could not be started, sending the recording as-is: %s", e)
         return None
 
     try:
-        out, err = await asyncio.wait_for(proc.communicate(body), timeout=60)
-    except (asyncio.TimeoutError, TimeoutError):
-        log.warning("ffmpeg timed out re-packaging the recording")
+        out, _ = await asyncio.wait_for(proc.communicate(body), timeout=60)
+    except (TimeoutError, asyncio.CancelledError) as exc:
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
+        await proc.wait()
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        log.warning("ffmpeg timed out re-packaging the recording")
         return None
 
-    if proc.returncode != 0 or not out:
-        log.warning(
-            "ffmpeg could not re-package the recording (rc=%s): %s",
-            proc.returncode, err.decode("utf-8", "replace")[:300],
-        )
+    if proc.returncode != 0 or not out or len(out) >= max_output:
+        log.warning("ffmpeg could not re-package the recording (rc=%s)", proc.returncode)
         return None
 
     return out

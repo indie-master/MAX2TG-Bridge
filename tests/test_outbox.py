@@ -199,3 +199,51 @@ class TestRefusalStreak:
         [item] = await box.pending()
         assert item.refused_since is not None
         await box.close()
+
+
+async def test_initialization_failure_closes_worker_and_can_retry(tmp_path, monkeypatch):
+    import aiosqlite
+
+    outbox = Outbox(str(tmp_path / "outbox.sqlite"))
+    original = aiosqlite.Connection.execute
+    connections = []
+
+    def fail_once(conn, *args, **kwargs):
+        if not connections:
+            connections.append(conn)
+            raise RuntimeError("initialization failure")
+        return original(conn, *args, **kwargs)
+
+    monkeypatch.setattr(aiosqlite.Connection, "execute", fail_once)
+    with pytest.raises(RuntimeError, match="initialization failure"):
+        await outbox.count()
+    assert outbox._conn is None
+    assert not connections[0]._connection
+    assert await outbox.count() == 0
+
+
+async def test_initialization_cancel_closes_worker(tmp_path, monkeypatch):
+    import asyncio
+    import aiosqlite
+
+    outbox = Outbox(str(tmp_path / "outbox.sqlite"))
+    original = aiosqlite.Connection.execute
+    entered = asyncio.Event()
+    connections = []
+
+    async def block(conn, *args, **kwargs):
+        connections.append(conn)
+        entered.set()
+        await asyncio.Event().wait()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(aiosqlite.Connection, "execute", block)
+        task = asyncio.create_task(outbox.count())
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert outbox._conn is None
+    assert not connections[0]._connection
+    assert aiosqlite.Connection.execute is original
+    assert await outbox.count() == 0

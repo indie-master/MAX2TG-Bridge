@@ -52,3 +52,26 @@ async def test_real_tgs_renders_moving_shape():
 async def test_tgs_external_assets_are_rejected():
     data=gzip.compress(json.dumps({"layers":[],"assets":[{"p":"external.png","u":"/"}]}).encode())
     assert await sticker_to_gif(data,"application/x-tgsticker",1000000) is None
+
+
+@pytest.mark.asyncio
+async def test_static_webp_isolated_conversion():
+    from app.sticker_convert import sticker_to_png
+    data = io.BytesIO()
+    Image.new("RGBA", (16, 16), (255, 0, 0, 128)).save(data, format="WEBP")
+    png = await sticker_to_png(data.getvalue(), 100000)
+    assert png
+    with Image.open(io.BytesIO(png)) as image:
+        assert image.format == "PNG"
+        assert image.size == (16, 16)
+    assert await sticker_to_png(data.getvalue(), 1) is None
+
+
+@pytest.mark.asyncio
+async def test_static_sticker_rejects_wrong_format_and_size():
+    from app.sticker_convert import sticker_to_png
+    data = io.BytesIO()
+    Image.new("RGB", (1, 1)).save(data, format="TIFF")
+    assert await sticker_to_png(data.getvalue(), 100000) is None
+    assert await sticker_to_png(b"x" * (4 * 1024 * 1024 + 1), 100000) is None
+    assert await sticker_to_png(b"not a webp", 100000) is None

@@ -147,121 +147,127 @@ class Outbox:
                 if parent:
                     os.makedirs(parent, exist_ok=True)
                 conn = await aiosqlite.connect(self._path)
-                await conn.execute("PRAGMA journal_mode=WAL")
-                await conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS outbox (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        direction TEXT NOT NULL,
-                        payload TEXT NOT NULL,
-                        attempts INTEGER NOT NULL DEFAULT 0,
-                        created_at REAL NOT NULL,
-                        last_attempt_at REAL,
-                        last_error TEXT
+                try:
+                    await conn.execute("PRAGMA journal_mode=WAL")
+                    await conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS outbox (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            direction TEXT NOT NULL,
+                            payload TEXT NOT NULL,
+                            attempts INTEGER NOT NULL DEFAULT 0,
+                            created_at REAL NOT NULL,
+                            last_attempt_at REAL,
+                            last_error TEXT
+                        )
+                        """
                     )
-                    """
-                )
-                # How far each MAX chat has been forwarded. Lives here
-                # rather than in topics.json because it's written on every
-                # delivered message: one row updated in place beats
-                # rewriting a JSON file, and concurrent deliveries can't
-                # clobber each other.
-                await conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS seen (
-                        chat_id   TEXT PRIMARY KEY,
-                        last_time INTEGER NOT NULL,
-                        last_id   TEXT
+                    # How far each MAX chat has been forwarded. Lives here
+                    # rather than in topics.json because it's written on every
+                    # delivered message: one row updated in place beats
+                    # rewriting a JSON file, and concurrent deliveries can't
+                    # clobber each other.
+                    await conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS seen (
+                            chat_id   TEXT PRIMARY KEY,
+                            last_time INTEGER NOT NULL,
+                            last_id   TEXT
+                        )
+                        """
                     )
-                    """
-                )
-                # MAX message ids the bridge itself produced (a
-                # Telegram message relayed into MAX). MAX hands them back
-                # in chat history, where nothing else distinguishes them
-                # from a message typed by hand in a MAX client — without
-                # this, a catch-up after a reconnect forwards the
-                # bridge's own messages back into Telegram.
-                await conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS sent_by_bridge (
-                        chat_id    TEXT NOT NULL,
-                        message_id TEXT NOT NULL,
-                        created_at REAL NOT NULL,
-                        PRIMARY KEY (chat_id, message_id)
+                    # MAX message ids the bridge itself produced (a
+                    # Telegram message relayed into MAX). MAX hands them back
+                    # in chat history, where nothing else distinguishes them
+                    # from a message typed by hand in a MAX client — without
+                    # this, a catch-up after a reconnect forwards the
+                    # bridge's own messages back into Telegram.
+                    await conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS sent_by_bridge (
+                            chat_id    TEXT NOT NULL,
+                            message_id TEXT NOT NULL,
+                            created_at REAL NOT NULL,
+                            PRIMARY KEY (chat_id, message_id)
+                        )
+                        """
                     )
-                    """
-                )
-                # The Telegram message a MAX read marker should land its
-                # read receipt on: the last thing that appeared in that
-                # chat's topic,
-                # whichever side put it there. In the database because the
-                # peer usually reads minutes or hours later, often past a
-                # restart — kept only in memory, the reaction had nothing to
-                # attach to and was silently dropped.
-                # Since when MAX has been refusing an item, and with what —
-                # added later, so an existing database gets the columns here.
-                async with conn.execute("PRAGMA table_info(outbox)") as cur:
-                    columns = {row[1] for row in await cur.fetchall()}
-                if "refused_since" not in columns:
-                    await conn.execute("ALTER TABLE outbox ADD COLUMN refused_since REAL")
-                if "refusal_code" not in columns:
-                    await conn.execute("ALTER TABLE outbox ADD COLUMN refusal_code TEXT")
-                await conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS last_tg_message (
-                        chat_id       TEXT PRIMARY KEY,
-                        tg_chat_id    TEXT NOT NULL,
-                        tg_message_id INTEGER NOT NULL,
-                        updated_at    REAL NOT NULL
+                    # The Telegram message a MAX read marker should land its
+                    # read receipt on: the last thing that appeared in that
+                    # chat's topic,
+                    # whichever side put it there. In the database because the
+                    # peer usually reads minutes or hours later, often past a
+                    # restart — kept only in memory, the reaction had nothing to
+                    # attach to and was silently dropped.
+                    # Since when MAX has been refusing an item, and with what —
+                    # added later, so an existing database gets the columns here.
+                    async with conn.execute("PRAGMA table_info(outbox)") as cur:
+                        columns = {row[1] for row in await cur.fetchall()}
+                    if "refused_since" not in columns:
+                        await conn.execute("ALTER TABLE outbox ADD COLUMN refused_since REAL")
+                    if "refusal_code" not in columns:
+                        await conn.execute("ALTER TABLE outbox ADD COLUMN refusal_code TEXT")
+                    await conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS last_tg_message (
+                            chat_id       TEXT PRIMARY KEY,
+                            tg_chat_id    TEXT NOT NULL,
+                            tg_message_id INTEGER NOT NULL,
+                            updated_at    REAL NOT NULL
+                        )
+                        """
                     )
-                    """
-                )
-                # The account's MAX chats and contacts as MAX listed them
-                # at the last login (a full sync, see app/pymax_auth.py).
-                # The contacts are what says whether someone writing in
-                # is already one — MAX tells nothing of it per message.
-                await conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS max_chats (
-                        chat_id    TEXT PRIMARY KEY,
-                        type       TEXT,
-                        title      TEXT,
-                        data       TEXT NOT NULL,
-                        updated_at REAL NOT NULL
+                    # The account's MAX chats and contacts as MAX listed them
+                    # at the last login (a full sync, see app/pymax_auth.py).
+                    # The contacts are what says whether someone writing in
+                    # is already one — MAX tells nothing of it per message.
+                    await conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS max_chats (
+                            chat_id    TEXT PRIMARY KEY,
+                            type       TEXT,
+                            title      TEXT,
+                            data       TEXT NOT NULL,
+                            updated_at REAL NOT NULL
+                        )
+                        """
                     )
-                    """
-                )
-                # Which Telegram message is which MAX message, both
-                # directions — what turns a reply on one side into a reply
-                # to the right message on the other.
-                await conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS message_map (
-                        tg_chat_id     TEXT NOT NULL,
-                        tg_message_id  INTEGER NOT NULL,
-                        max_chat_id    TEXT NOT NULL,
-                        max_message_id TEXT NOT NULL,
-                        created_at     REAL NOT NULL,
-                        PRIMARY KEY (tg_chat_id, tg_message_id)
+                    # Which Telegram message is which MAX message, both
+                    # directions — what turns a reply on one side into a reply
+                    # to the right message on the other.
+                    await conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS message_map (
+                            tg_chat_id     TEXT NOT NULL,
+                            tg_message_id  INTEGER NOT NULL,
+                            max_chat_id    TEXT NOT NULL,
+                            max_message_id TEXT NOT NULL,
+                            created_at     REAL NOT NULL,
+                            PRIMARY KEY (tg_chat_id, tg_message_id)
+                        )
+                        """
                     )
-                    """
-                )
-                await conn.execute(
-                    "CREATE INDEX IF NOT EXISTS message_map_by_max "
-                    "ON message_map (max_chat_id, max_message_id)"
-                )
-                await conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS max_contacts (
-                        user_id    TEXT PRIMARY KEY,
-                        name       TEXT,
-                        status     TEXT,
-                        data       TEXT NOT NULL,
-                        updated_at REAL NOT NULL
+                    await conn.execute(
+                        "CREATE INDEX IF NOT EXISTS message_map_by_max "
+                        "ON message_map (max_chat_id, max_message_id)"
                     )
-                    """
-                )
-                await conn.commit()
+                    await conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS max_contacts (
+                            user_id    TEXT PRIMARY KEY,
+                            name       TEXT,
+                            status     TEXT,
+                            data       TEXT NOT NULL,
+                            updated_at REAL NOT NULL
+                        )
+                        """
+                    )
+                    await conn.commit()
+                except BaseException:
+                    # The worker is live before schema initialization completes.
+                    # Close it on errors and cancellation, before releasing the lock.
+                    await conn.close()
+                    raise
                 self._conn = conn
         return self._conn
 
@@ -409,15 +415,22 @@ class Outbox:
     async def native_poll_record(self,*,pid=None,tc=None,tm=None,mc=None,mid=None,thread=None):
         conn=await self._native_poll_conn()
         if pid is not None:
-            where,args="poll_id=?",(str(pid),)
+            sql = ("SELECT poll_id,max_chat_id,max_message_id,tg_chat_id,tg_message_id,"
+                   "thread_id,max_poll_id,choices,attempted FROM native_poll WHERE poll_id=?")
+            args = (str(pid),)
         elif mc is not None and mid is not None and tc is not None and thread is not None:
-            where,args="max_chat_id=? AND max_message_id=? AND tg_chat_id=? AND thread_id=?",(str(mc),str(mid),str(tc),int(thread))
+            sql = ("SELECT poll_id,max_chat_id,max_message_id,tg_chat_id,tg_message_id,"
+                   "thread_id,max_poll_id,choices,attempted FROM native_poll "
+                   "WHERE max_chat_id=? AND max_message_id=? AND tg_chat_id=? AND thread_id=?")
+            args = (str(mc), str(mid), str(tc), int(thread))
         elif tc is not None and tm is not None:
-            where,args="tg_chat_id=? AND tg_message_id=?",(str(tc),int(tm))
+            sql = ("SELECT poll_id,max_chat_id,max_message_id,tg_chat_id,tg_message_id,"
+                   "thread_id,max_poll_id,choices,attempted FROM native_poll "
+                   "WHERE tg_chat_id=? AND tg_message_id=?")
+            args = (str(tc), int(tm))
         else:
             return None
-        async with conn.execute("SELECT poll_id,max_chat_id,max_message_id,tg_chat_id,tg_message_id,"
-                                "thread_id,max_poll_id,choices,attempted FROM native_poll WHERE "+where,args) as cur:
+        async with conn.execute(sql, args) as cur:
             row=await cur.fetchone()
         if row is None:
             return None
@@ -714,6 +727,7 @@ class Outbox:
             return row[0] if row else 0
 
     async def close(self) -> None:
-        if self._conn is not None:
-            await self._conn.close()
-            self._conn = None
+        async with self._lock:
+            if self._conn is not None:
+                await self._conn.close()
+                self._conn = None

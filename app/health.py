@@ -29,7 +29,7 @@ async def start_health_server(client: PyMaxClient, port: int) -> web.AppRunner:
     app = build_health_app(client)
     runner = web.AppRunner(app)
     await runner.setup()
-    site = web.TCPSite(runner, "0.0.0.0", port)
+    site = web.TCPSite(runner, "127.0.0.1", port)
     await site.start()
-    log.info("Health endpoint listening on :%d/health", port)
+    log.info("Health endpoint listening on 127.0.0.1:%d/health", port)
     return runner

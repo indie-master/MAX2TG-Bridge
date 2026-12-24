@@ -26,8 +26,18 @@ jobs:
           [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
-  build:
+  security-audit:
     needs: version
+    uses: ./.github/workflows/rc-full-security-audit.yml
+  publication-hold:
+    needs: security-audit
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          echo "::error::Publication is on hold pending separate approval and reviewed corresponding-source distribution."
+          exit 1
+  build:
+    needs: [version, publication-hold]
     strategy:
       fail-fast: false
       matrix:
@@ -51,7 +61,7 @@ jobs:
         run: |
           set -euo pipefail
           docker build --target runtime --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$IMAGE:$GITHUB_SHA-$ARCH" .
-          docker run --rm --network none "$IMAGE:$GITHUB_SHA-$ARCH" python -m pip check
+          docker run --rm --network none "$IMAGE:$GITHUB_SHA-$ARCH" python -c "from importlib.util import find_spec; assert find_spec('pip') is None; import pymax, pydantic_core._pydantic_core; from app.pymax_client import PyMaxClient"
       - name: Push architecture-specific verified image
         env:
           GH_TOKEN: ${{ github.token }}

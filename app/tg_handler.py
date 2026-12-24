@@ -674,18 +674,11 @@ async def _upload_media_by_spec(bot, spec: dict, max_client, max_chat_id, max_up
             return await max_client.upload_photo(gif, chat_id=max_chat_id,
                                                  filename="sticker.gif", mimetype="image/gif")
         if spec.get("mimetype") == "image/webp":
-            try:
-                from PIL import Image
-                with Image.open(io.BytesIO(data)) as im:
-                    if im.width * im.height > 4_000_000:
-                        raise ValueError("sticker too large")
-                    out = io.BytesIO()
-                    im.convert("RGBA").save(out, format="PNG")
-                    if out.tell() <= max_upload_bytes:
-                        return await max_client.upload_photo(out.getvalue(), chat_id=max_chat_id,
-                                                             filename="sticker.png", mimetype="image/png")
-            except (OSError, ValueError):
-                pass
+            from app.sticker_convert import sticker_to_png
+            png = await sticker_to_png(data, max_upload_bytes)
+            if png:
+                return await max_client.upload_photo(png, chat_id=max_chat_id,
+                                                     filename="sticker.png", mimetype="image/png")
         return await max_client.upload_file(data, chat_id=max_chat_id,
                                             filename=spec.get("filename") or "sticker",
                                             mimetype=spec.get("mimetype") or "application/octet-stream")
@@ -1789,8 +1782,8 @@ async def _cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 # Best-effort fetch contact name now.
                 try:
                     await max_client.fetch_contacts([peer_id])
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log.debug("Contact lookup failed: %s", type(exc).__name__)
                 title = resolver.user_name(peer_id)
     if not title or title == str(chat_id):
         title = str(chat_id)
@@ -2226,8 +2219,8 @@ async def _on_del_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if parts[:2] == ["del", "cancel"]:
         try:
             await query.edit_message_text("Отменено.")
-        except Exception:
-            pass
+        except Exception as exc:
+            log.debug("Topic callback update failed: %s", type(exc).__name__)
         return
 
     if len(parts) != 5 or parts[0] != "del" or parts[1] != "ok":
@@ -2258,8 +2251,8 @@ async def _on_del_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await query.edit_message_text(
                 f"⚠️ Связь снята, но удалить топик не получилось: {exc}"
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            log.debug("Topic callback update failed: %s", type(exc).__name__)
         return
 
     log.info("/del: removed topic thread=%s for max_chat_id=%s",

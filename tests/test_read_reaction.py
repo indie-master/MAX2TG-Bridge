@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 from app.pymax_client import MaxMessage, MaxReactionEvent, MaxReadEvent
 from app.max_listener import configure_pymax_client
 from app.tg_sender import READ_RECEIPT_REACTION
+from app.tg_sender import TelegramSender
 from app.outbox import Outbox
 
 
@@ -82,9 +83,20 @@ class _FakePyMaxClient:
         return await box.tg_message_for(max_chat_id, max_message_id, tg_chat_id)
 
 
+def _mock_sender():
+    sender = MagicMock(spec=TelegramSender)
+    sender.topic_store = MagicMock()
+    sender.topic_store.get_topic.return_value = 5
+    sender.ensure_topic.return_value = 5
+    sender.resolve_chat_id.return_value = "-100999"
+    sender.send.return_value = MagicMock(message_id=1)
+    sender.bot = MagicMock()
+    return sender
+
+
 def _make_client(sender=None, my_id=None):
     if sender is None:
-        sender = AsyncMock()
+        sender = _mock_sender()
     client = _FakePyMaxClient(my_id=my_id)
     configure_pymax_client(client, sender)
     client.outbox = Outbox(":memory:")  # don't touch real disk in tests
@@ -163,7 +175,7 @@ class TestReadEventForwarding:
         await box.set_last_tg_message(-100, "-10000000000001", 42)
 
         # A fresh process: new client, nothing in memory, same outbox.
-        sender = AsyncMock()
+        sender = _mock_sender()
         sender.set_reaction = AsyncMock(return_value=True)
         client = _FakePyMaxClient(my_id=1)
         client.last_tg_message = {}
@@ -184,7 +196,7 @@ class TestReadEventForwarding:
         box = Outbox(":memory:")
         await box.set_last_tg_message(-100, "-10000000000001", 42)
 
-        sender = AsyncMock()
+        sender = _mock_sender()
         sender.set_reaction = AsyncMock(return_value=True)
         client = _FakePyMaxClient(my_id=1)
         client.last_tg_message = {-100: ("-10000000000001", 99)}

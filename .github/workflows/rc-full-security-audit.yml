@@ -1,0 +1,246 @@
+name: RC full security audit
+on:
+  push:
+    branches: ['security/rc-1.2.0-integration']
+  pull_request:
+    branches: [main]
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rc-audit-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  runtime:
+    name: Runtime audit (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+            asset: Linux-64bit
+            sha256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            asset: Linux-ARM64
+            sha256: fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Resolve exact native base
+        run: |
+          set -euo pipefail
+          docker pull python:3.12-slim-trixie
+          base="$(docker image inspect --format '{{index .RepoDigests 0}}' python:3.12-slim-trixie)"
+          test -n "$base"
+          echo "PYTHON_BASE=$base" >> "$GITHUB_ENV"
+      - name: Native offline regression
+        run: docker build --build-arg "PYTHON_BASE=$PYTHON_BASE" --progress=plain --target test .
+      - name: Build and inventory runtime
+        id: runtime
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          mkdir -p audit
+          docker build --build-arg "PYTHON_BASE=$PYTHON_BASE" --progress=plain --target runtime -t max2tg-audit:local .
+          docker image inspect --format '{{.Id}} {{.Architecture}}' max2tg-audit:local > audit/image.txt
+          docker run --rm --network none max2tg-audit:local python -c "from importlib.util import find_spec; assert find_spec('pip') is None and find_spec('ensurepip') is None; import pymax, pydantic_core._pydantic_core; from app.pymax_client import PyMaxClient"
+          docker run --rm --network none max2tg-audit:local python -c 'import os, pathlib, sqlite3; assert os.getuid() == 10001; pathlib.Path("/app/logs/check").write_text("ok"); db = sqlite3.connect("/app/state/check.sqlite"); db.execute("create table probe (id integer)"); db.commit(); db.close()'
+          docker run --rm --network none --user 0 max2tg-audit:local sh -c 'find / -xdev -iname "*setuptools*" -print' > audit/setuptools-paths.txt
+          docker image inspect --format '{{json .RootFS.Layers}}' max2tg-audit:local > audit/layers.json
+          docker image inspect --format '{{json .RootFS.Layers}}' "$PYTHON_BASE" > audit/base-layers.json
+          printf '%s\n' "$PYTHON_BASE" > audit/base-image.txt
+          sudo install -d -m 0700 -o 10001 -g 10001 "$RUNNER_TEMP/bridge-state" "$RUNNER_TEMP/bridge-logs"
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --mount "type=bind,src=$RUNNER_TEMP/bridge-state,dst=/app/state" \
+            --mount "type=bind,src=$RUNNER_TEMP/bridge-logs,dst=/app/logs" \
+            max2tg-audit:local python -c 'import os,pathlib,sqlite3; assert os.getuid()==10001; pathlib.Path("/app/logs/check").write_text("ok"); db=sqlite3.connect("/app/state/check.sqlite"); db.execute("create table test (id integer)"); db.commit(); db.close()'
+          sudo rm -rf -- "$RUNNER_TEMP/bridge-state" "$RUNNER_TEMP/bridge-logs"
+          docker run --rm --network none max2tg-audit:local python -c 'from importlib.metadata import distributions; print("\n".join(sorted(d.metadata["Name"]+"=="+d.version for d in distributions())))' > audit/resolved.txt
+          test -s audit/resolved.txt
+          ! grep -Eiq '^pip==' audit/resolved.txt
+          docker run --rm --network none max2tg-audit:local dpkg-query -W > audit/os-packages.txt
+          docker run --rm --network none max2tg-audit:local ffmpeg -version > audit/ffmpeg.txt
+          docker run --rm --network none max2tg-audit:local dpkg-query -s max2tg-ffmpeg-minimal > audit/ffmpeg-package.txt
+          docker run --rm --network none max2tg-audit:local ldd /usr/local/bin/ffmpeg > audit/ffmpeg-linked.txt
+          docker run --rm --network none max2tg-audit:local ffmpeg -protocols > audit/ffmpeg-protocols.txt
+          docker run --rm --network none max2tg-audit:local python -c 'import ssl; print(ssl.OPENSSL_VERSION)' > audit/openssl.txt
+      - name: Exact corresponding FFmpeg source and licensing evidence
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          docker build --build-arg "PYTHON_BASE=$PYTHON_BASE" --target ffmpeg-source --output type=local,dest=audit/ffmpeg-source .
+          cp Dockerfile audit/ffmpeg-source/Dockerfile
+          (cd audit/ffmpeg-source && sha256sum -c SHA256SUMS && sha256sum Dockerfile >> SHA256SUMS)
+          docker run --rm --network none max2tg-audit:local ffmpeg -L > audit/runtime-license.txt 2>&1
+          grep -qi 'Lesser General Public License' audit/runtime-license.txt
+          ! grep -Eq -- '--enable-(gpl|nonfree)' audit/ffmpeg.txt
+          test -s audit/ffmpeg-source/buildconf.txt
+          test -s audit/ffmpeg-source/license.txt
+      - name: Python vulnerability audit
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/audit-venv"
+          "$RUNNER_TEMP/audit-venv/bin/pip" install --disable-pip-version-check pip-audit==2.10.1
+          "$RUNNER_TEMP/audit-venv/bin/pip-audit" --strict --no-deps --disable-pip --progress-spinner off -r audit/resolved.txt -f json -o audit/python.json
+      - name: Install verified Trivy
+        id: trivy
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        env:
+          ASSET: ${{ matrix.asset }}
+          DIGEST: ${{ matrix.sha256 }}
+        run: |
+          set -euo pipefail
+          archive="trivy_0.77.0_${ASSET}.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/$archive" -o "$RUNNER_TEMP/$archive"
+          printf '%s  %s\n' "$DIGEST" "$RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" trivy
+          "$RUNNER_TEMP/trivy" --version
+      - name: Full OS and library vulnerability scan
+        if: ${{ !cancelled() && steps.trivy.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/trivy" image --image-src docker --scanners vuln --pkg-types os,library --exit-code 1 --exit-on-eol 1 --timeout 10m --format json --output audit/image-vuln.json max2tg-audit:local
+      - name: Generate runtime SBOM
+        if: ${{ !cancelled() && steps.trivy.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/trivy" image --image-src docker --format cyclonedx --output audit/sbom.cdx.json max2tg-audit:local
+          jq -e 'any(.components[]; .name == "max2tg-ffmpeg-minimal")' audit/sbom.cdx.json
+          jq -e '(.Results | type) == "array"' audit/image-vuln.json
+      - name: Check removal of critical dependency chains
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          ! grep -E '^lib(mbedcrypto16|xml2|tiff6)(:|[[:space:]])' audit/os-packages.txt
+      - name: Summarize vulnerability scan
+        if: always()
+        run: |
+          set -euo pipefail
+          test -s audit/python.json
+          test -s audit/image-vuln.json
+          jq -r '.dependencies[] | select((.vulns // [] | length) > 0 or .skip_reason) | [.name, .version, ([.vulns[]?.id] | join(",")), (.skip_reason // "")] | @tsv' audit/python.json
+          jq -r '[.Results[]?.Vulnerabilities[]?] | unique_by([.VulnerabilityID,.PkgName,.InstalledVersion]) | group_by(.Severity)[] | "\(.[0].Severity): \(length)"' audit/image-vuln.json
+          jq -r '.Results[]? | .Target as $target | .Vulnerabilities[]? | [$target,.PkgName,.InstalledVersion,.VulnerabilityID,.Severity,(.FixedVersion // "")] | @tsv' audit/image-vuln.json > audit/findings.tsv
+          jq -e 'all(.dependencies[]; (.skip_reason | not) and ((.vulns // []) | length == 0))' audit/python.json
+      - name: Save security evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: full-audit-${{ matrix.arch }}
+          path: audit/
+          if-no-files-found: error
+          retention-days: 14
+  source:
+    name: Source and configuration audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Static Python security scan
+        run: |
+          set -euo pipefail
+          mkdir -p audit-source
+          python3 -m venv "$RUNNER_TEMP/bandit-venv"
+          "$RUNNER_TEMP/bandit-venv/bin/pip" install --disable-pip-version-check bandit==1.9.4
+          "$RUNNER_TEMP/bandit-venv/bin/bandit" --ignore-nosec -r app -f json -o audit-source/bandit.json
+      - name: Install verified Trivy
+        id: trivy
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          archive=trivy_0.77.0_Linux-64bit.tar.gz
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/$archive" -o "$RUNNER_TEMP/$archive"
+          printf '%s  %s\n' c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 "$RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" trivy
+      - name: Tracked files configuration and secret scan
+        if: ${{ !cancelled() && steps.trivy.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          mkdir -p audit-source "$RUNNER_TEMP/tracked"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/tracked"
+          status=0
+          "$RUNNER_TEMP/trivy" fs --scanners misconfig,secret --exit-code 1 --format json --output "$RUNNER_TEMP/source-raw.json" "$RUNNER_TEMP/tracked" || status=$?
+          # Never store or echo matched secret material.
+          jq '{Results: [.Results[]? | {Target, Misconfigurations: [.Misconfigurations[]? | {ID,Title,Severity,Status,Resolution}], Secrets: [.Secrets[]? | {RuleID,Category,Severity,StartLine,EndLine}]}]}' "$RUNNER_TEMP/source-raw.json" > audit-source/config-secrets.json
+          rm -f "$RUNNER_TEMP/source-raw.json"
+          exit "$status"
+      - name: Save source security evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: full-audit-source
+          path: audit-source/
+          if-no-files-found: error
+          retention-days: 14
+
+  alternatives:
+    name: Base image comparison (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+            asset: Linux-64bit
+            sha256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            asset: Linux-ARM64
+            sha256: fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - name: Compare supported Python base images (inventory only)
+        env:
+          ASSET: ${{ matrix.asset }}
+          DIGEST: ${{ matrix.sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p base-audit
+          archive="trivy_0.77.0_${ASSET}.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/$archive" -o "$RUNNER_TEMP/$archive"
+          printf '%s  %s\n' "$DIGEST" "$RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" trivy
+          for variant in slim-trixie slim-bookworm alpine; do
+            image="python:3.12-$variant"
+            docker pull "$image"
+            docker image inspect "$image" > "base-audit/$variant-inspect.json"
+            docker run --rm --network none "$image" python -c 'import sqlite3, ssl; print(sqlite3.sqlite_version, ssl.OPENSSL_VERSION)' > "base-audit/$variant-versions.txt"
+            # Comparison reports every finding; only the selected runtime is a release gate.
+            "$RUNNER_TEMP/trivy" image --image-src docker --scanners vuln --pkg-types os,library --exit-on-eol 1 --timeout 5m --format json --output "base-audit/$variant.json" "$image"
+            jq -r --arg name "$variant" '[.Results[]?.Vulnerabilities[]?] | unique_by([.VulnerabilityID,.PkgName,.InstalledVersion]) | group_by(.Severity)[] | "\($name) \(.[0].Severity): \(length)"' "base-audit/$variant.json"
+          done
+      - name: Save base evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: base-audit-${{ matrix.arch }}
+          path: base-audit/
+          if-no-files-found: error
+          retention-days: 14
+  security-gate:
+    name: Required security gate
+    if: always()
+    needs: [runtime, source, alternatives]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Fail closed unless every audit succeeded
+        env:
+          RUNTIME: ${{ needs.runtime.result }}
+          SOURCE: ${{ needs.source.result }}
+          ALTERNATIVES: ${{ needs.alternatives.result }}
+        run: |
+          set -euo pipefail
+          printf 'runtime=%s source=%s alternatives=%s\n' "$RUNTIME" "$SOURCE" "$ALTERNATIVES"
+          test "$RUNTIME" = success
+          test "$SOURCE" = success
+          test "$ALTERNATIVES" = success
