@@ -40,7 +40,7 @@ RUN set -eu; \
     mkdir /tmp/ffmpeg-src; \
     cd /tmp/ffmpeg-src; \
     apt-get source "ffmpeg=${FFMPEG_DEBIAN_VERSION}"; \
-    src="$(find /tmp/ffmpeg-src -maxdepth 1 -type d -name 'ffmpeg-*' -print -quit)"; \
+    src="$(find /tmp/ffmpeg-src -mindepth 1 -maxdepth 1 -type d -name 'ffmpeg-*' -print -quit)"; \
     test -n "$src"; cd "$src"; \
     test "$(dpkg-parsechangelog -S Version)" = "$FFMPEG_DEBIAN_VERSION"; \
     ./configure --prefix=/usr/local --disable-autodetect --disable-everything \

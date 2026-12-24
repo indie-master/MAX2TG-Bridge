@@ -147,7 +147,7 @@ jobs:
           mkdir -p audit-source
           python3 -m venv "$RUNNER_TEMP/bandit-venv"
           "$RUNNER_TEMP/bandit-venv/bin/pip" install --disable-pip-version-check bandit==1.9.4
-          "$RUNNER_TEMP/bandit-venv/bin/bandit" -r app -f json -o audit-source/bandit.json
+          "$RUNNER_TEMP/bandit-venv/bin/bandit" --ignore-nosec -r app -f json -o audit-source/bandit.json
       - name: Install verified Trivy
         id: trivy
         if: ${{ !cancelled() }}
