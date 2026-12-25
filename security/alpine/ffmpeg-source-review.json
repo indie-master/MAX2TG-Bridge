@@ -32,7 +32,7 @@
   "CVE-2026-125224": {
     "object": "libavcodec/vorbis_parser.o",
     "reference": "https://security-tracker.debian.org/tracker/CVE-2026-125224",
-    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+    "review": "The common Vorbis parser object may be built for Ogg headers. The problematic codec-parser callback is conditional on CONFIG_VORBIS_PARSER in 7.1.6; check config_components.h, not only object presence. Ogg demux still warrants review."
   },
   "CVE-2026-125228": {
     "object": "libavcodec/vorbisenc.o",
@@ -380,9 +380,9 @@
     "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
   },
   "CVE-2026-38350": {
-    "object": null,
+    "object": "libswscale/output.o",
     "reference": "https://security-tracker.debian.org/tracker/CVE-2026-38350",
-    "review": "Advisory refers to scaler fuzz target; libswscale is present and applicability needs upstream review."
+    "review": "Official upstream commit aca41d3d9327be4d6ab036f494b700118fcc04e1 backported to 7.1.6 with exact context. Two newer _1-template hunks do not exist in 7.1.6. Native regression and source patch evidence required; scanner finding remains blocking."
   },
   "CVE-2026-90816": {
     "object": "libavformat/hlsproto.o",

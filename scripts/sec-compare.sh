@@ -38,6 +38,11 @@ if grep -Eiq '^pip==' "$out/resolved.txt"; then exit 1; fi
 if [[ $variant == alpine ]]; then
   "${run[@]}" apk info -v > "$out/os-packages.txt"
   "${run[@]}" apk info -a max2tg-ffmpeg-minimal > "$out/ffmpeg-package.txt"
+  if [[ ${SEC_OCI:-0} == 1 ]]; then
+    "${run[@]}" apk info -a opus > "$out/opus-package.txt"
+    "${run[@]}" cat /usr/share/licenses/opus/COPYING > "$out/opus-license.txt"
+    cmp security/licenses/opus-1.6.1-COPYING.txt "$out/opus-license.txt"
+  fi
   if grep -E '^(libxml2|tiff|libtiff|mbedtls|libvpx)(-|$)' "$out/os-packages.txt"; then exit 1; fi
 else
   "${run[@]}" dpkg-query -W > "$out/os-packages.txt"
@@ -81,7 +86,8 @@ if [[ $variant == alpine && ${SEC_OCI:-0} == 1 ]]; then
   python3 scripts/sec-oci-verify.py "$out/oci" "$id" > "$out/oci-identity-after.json"
   cmp "$out/oci-identity.json" "$out/oci-identity-after.json"
   jq -e --arg id "$id" '.Metadata.ImageID == $id' "$out/image-vuln.json"
-  (cd "$out" && sha256sum oci-identity.json image-vuln.json sbom.cdx.json python.json resolved.txt image-id.txt > scan-evidence.sha256)
+  printf '%s\n' "${GITHUB_SHA:?}" > "$out/source-commit.txt"
+  (cd "$out" && sha256sum oci-identity.json image-vuln.json sbom.cdx.json python.json resolved.txt image-id.txt source-commit.txt ffmpeg-source/SHA256SUMS > scan-evidence.sha256)
 fi
 test "$(docker image inspect --format '{{.Id}}' "$image")" = "$id"
 jq -e '(.Results | type) == "array"' "$out/image-vuln.json"

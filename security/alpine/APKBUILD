@@ -1,7 +1,7 @@
 # The exact patched Debian source tree is supplied by Dockerfile.alpine.
 pkgname=max2tg-ffmpeg-minimal
 pkgver=7.1.6
-pkgrel=2
+pkgrel=3
 pkgdesc="Minimal FFmpeg (Debian 7:7.1.6-0+deb13u1 source) for MAX2TG"
 url="https://ffmpeg.org/"
 arch="all"

@@ -5,6 +5,14 @@ Status: NO-GO, until both native builds and all security checks are verified.
 
 - SEC-09: keep all FFmpeg source findings from the live Debian reference;
   supplement with the exact compile object list and component configuration.
+  Backport CVE-2026-38350 from upstream commit
+  https://github.com/FFmpeg/FFmpeg/commit/aca41d3d9327be4d6ab036f494b700118fcc04e1
+  (Debian tracker https://security-tracker.debian.org/tracker/CVE-2026-38350).
+  In 7.1.6 the two _1-template interpolation hunks are absent; all five
+  applicable upstream hunks were applied with no fuzz against the exact
+  Debian source, then regenerated as a version-specific patch with SHA256.
+  The source export includes that patch; the conservative reference retains
+  the advisory even after native regression. No synthetic version bump.
   No object-absence observation is a VEX assertion, scanner exemption or a
   claim of a fix. Unknown/new advisories stay blocking. Reduce the candidate
   input and binary surface: disable test-only lavfi, VP9 encoding, WebM muxer,
@@ -24,6 +32,9 @@ Status: NO-GO, until both native builds and all security checks are verified.
   APKBUILD, Dockerfile and checksums. LGPL 2.1-or-later; no GPL/nonfree.
   FFmpeg is a separate executable, not linked to the Python bridge, and
   its internal libraries are static; external libopus is dynamically linked.
+  Include the exact upstream Opus 1.6.1 COPYING notice in the runtime and
+  source evidence; runner checks actual installed version, apk metadata
+  and byte-for-byte notice. Upgrade beyond 1.6.1 requires notice review.
   See https://ffmpeg.org/legal.html. Release still requires durable
   corresponding-source access alongside the actual binary, license notices
   (including libopus and other image components), and a redistribution
