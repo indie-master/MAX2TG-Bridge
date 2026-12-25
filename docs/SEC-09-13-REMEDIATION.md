@@ -13,6 +13,14 @@ Status: NO-GO, until both native builds and all security checks are verified.
   Debian source, then regenerated as a version-specific patch with SHA256.
   The source export includes that patch; the conservative reference retains
   the advisory even after native regression. No synthetic version bump.
+  Also backport CVE-2026-151033 (hflip; upstream commit
+  https://github.com/FFmpeg/FFmpeg/commit/24f8e5dc69c12bb0eb8bcf471ff00fbb0c9ac49d).
+  Native evidence revealed hflip is compiled despite explicit minimal filters
+  due to CLI dependencies. The exact upstream patch applies with no fuzz.
+  A direct libavfilter regression for odd Bayer widths 1 and 3 fails on
+  unpatched 7.1.6 and passes after backport locally; run it against the
+  exact FFmpeg static libraries in each native APK build.
+  Keep the raw source finding and require native verification.
   No object-absence observation is a VEX assertion, scanner exemption or a
   claim of a fix. Unknown/new advisories stay blocking. Reduce the candidate
   input and binary surface: disable test-only lavfi, VP9 encoding, WebM muxer,

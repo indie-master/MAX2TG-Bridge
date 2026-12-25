@@ -177,7 +177,7 @@
   "CVE-2026-151033": {
     "object": "libavfilter/vf_hflip.o",
     "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151033",
-    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+    "review": "hflip compilation unit is present via FFmpeg CLI autorotation dependencies. Official upstream commit 24f8e5dc69c12bb0eb8bcf471ff00fbb0c9ac49d applies with no fuzz to the 7.1.6 source. Preserve raw advisory and verify native build."
   },
   "CVE-2026-151034": {
     "object": "libavfilter/avf_showvolume.o",
