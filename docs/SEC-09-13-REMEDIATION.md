@@ -43,6 +43,9 @@ Status: NO-GO, until both native builds and all security checks are verified.
   require its config digest to equal the tested image ID, verify every
   descriptor and uncompressed layer digest, scan by OCI manifest digest,
   verify again and bind raw Trivy, SBOM, pip-audit and inventory with SHA256.
+  Export from docker save by copying the original config bytes and
+  validating each uncompressed layer; Skopeo's Docker-to-OCI conversion
+  rewrote the config in a real CI run, correctly rejected by the verifier.
   Retain the OCI layout and findings as CI artifacts. Require source and
   both native jobs; all nonzero/absent results fail closed. No exceptions or
   changes to repository rules, main, GHCR or production. A future publication

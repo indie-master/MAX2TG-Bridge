@@ -37,8 +37,6 @@ jobs:
         run: |
           set -euo pipefail
           case "$ARCH" in amd64) test "$(uname -m)" = x86_64 ;; arm64) test "$(uname -m)" = aarch64 ;; *) exit 1 ;; esac
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends skopeo
           docker pull python:3.12-slim-trixie
           docker pull python:3.12-alpine3.25
           printf 'DEBIAN_BASE=%s\n' "$(docker image inspect --format '{{index .RepoDigests 0}}' python:3.12-slim-trixie)" >> "$GITHUB_ENV"
@@ -83,7 +81,9 @@ jobs:
         with:
           persist-credentials: false
       - name: OCI integrity negative tests
-        run: python3 scripts/test-sec-oci-verify.py
+        run: |
+          python3 scripts/test-sec-oci-verify.py
+          python3 scripts/test-sec-oci-export.py
       - name: Static Python security scan
         run: |
           set -euo pipefail

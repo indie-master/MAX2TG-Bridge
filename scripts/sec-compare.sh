@@ -72,7 +72,10 @@ python_rc=0
 printf '%s\n' "$python_rc" > "$out/python.exit"
 scan=(--image-src docker "$image")
 if [[ $variant == alpine && ${SEC_OCI:-0} == 1 ]]; then
-  skopeo copy --format oci "docker-daemon:$image" "oci:$out/oci:verified"
+  archive="$(mktemp "$RUNNER_TEMP/sec-docker-save-XXXXXX.tar")"
+  docker save -o "$archive" "$id"
+  python3 scripts/sec-oci-export.py "$archive" "$out/oci" "$id"
+  rm -f "$archive"
   python3 scripts/sec-oci-verify.py "$out/oci" "$id" > "$out/oci-identity.json"
   digest="$(jq -er .manifest_digest "$out/oci-identity.json")"
   scan=(--input "$out/oci@$digest")
