@@ -1,0 +1,94 @@
+ARG ALPINE_BASE=python:3.12-alpine3.25
+ARG DEBIAN_BASE=python:3.12-slim-trixie
+
+# Retrieve the same signed Debian source used by the reference image.
+FROM ${DEBIAN_BASE} AS source-download
+ARG FFMPEG_DEBIAN_VERSION=7:7.1.6-0+deb13u1
+RUN set -eu; \
+    sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources; \
+    grep -q '^Types: deb deb-src$' /etc/apt/sources.list.d/debian.sources; \
+    apt-get update; apt-get install -y --no-install-recommends dpkg-dev xz-utils ca-certificates; \
+    mkdir -p /src /evidence; cd /src; apt-get source "ffmpeg=${FFMPEG_DEBIAN_VERSION}"; \
+    src="$(find /src -mindepth 1 -maxdepth 1 -type d -name 'ffmpeg-*' -print -quit)"; \
+    test -n "$src"; test "$(cd "$src" && dpkg-parsechangelog -S Version)" = "$FFMPEG_DEBIAN_VERSION"; \
+    mv "$src" /ffmpeg-source; cp /src/*.dsc /src/*.tar.* /evidence/; \
+    cp /ffmpeg-source/COPYING.LGPLv2.1 /ffmpeg-source/COPYING.LGPLv3 /ffmpeg-source/LICENSE.md /evidence/; \
+    cd /evidence; printf '%s\n' \
+      '9504822e5a1caadce53df763f24f4a9c0bf6b3b8b8832339cda0ba01fef7d860  ffmpeg_7.1.6-0+deb13u1.debian.tar.xz' \
+      'fe268b2428ac75e082984ddb426dc142651c695a5191d6afa50d4e7a87219042  ffmpeg_7.1.6-0+deb13u1.dsc' \
+      'd1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f  ffmpeg_7.1.6.orig.tar.xz' | sha256sum -c -
+
+FROM ${ALPINE_BASE} AS python-base
+RUN apk upgrade --no-cache && python -m pip install --no-cache-dir --upgrade pip==26.3.1
+
+FROM python-base AS builder
+WORKDIR /app
+RUN apk add --no-cache build-base linux-headers patch libjpeg-turbo-dev zlib-dev libwebp-dev openjpeg-dev freetype-dev lcms2-dev
+COPY security/patches/pillow-cve-2026-137940.patch /tmp/pillow.patch
+RUN set -eu; \
+    python -m venv /tmp/pillow-build; \
+    /tmp/pillow-build/bin/pip install --no-cache-dir pip==26.3.1 setuptools==84.2.1 pybind11==3.1.0; \
+    printf '%s\n' 'Pillow==13.0.0 --hash=sha256:cdcd1ba258178f7356d74170c9a81ba4eab6a5d55748bc402a5a2a6fe6be3510' > /tmp/pillow-source.txt; \
+    /tmp/pillow-build/bin/pip download --no-deps --no-binary=:all: --no-build-isolation --require-hashes -r /tmp/pillow-source.txt -d /tmp; \
+    tar -xzf /tmp/pillow-13.0.0.tar.gz -C /tmp; cd /tmp/pillow-13.0.0; \
+    patch --batch --forward --fuzz=0 -p1 < /tmp/pillow.patch; \
+    /tmp/pillow-build/bin/pip wheel --no-deps --no-build-isolation --no-cache-dir -C parallel=2 -C tiff=disable -w /tmp/pillow-wheel .; \
+    python -m pip install --no-cache-dir --no-index --find-links /tmp/pillow-wheel Pillow==13.0.0; \
+    rm -rf /tmp/pillow-build /tmp/pillow-wheel /tmp/pillow-13.0.0*
+COPY requirements.txt .
+RUN pip install --no-cache-dir --progress-bar off -r requirements.txt
+
+FROM python-base AS ffmpeg-builder
+RUN apk add --no-cache alpine-sdk linux-headers nasm pkgconf opus-dev libvpx-dev
+WORKDIR /build
+COPY --from=source-download /ffmpeg-source/ /build/ffmpeg-source/
+COPY --from=source-download /evidence/ /evidence/
+COPY security/alpine/APKBUILD /build/APKBUILD
+# Build and sign a local package; only its public key enters runtime.
+RUN set -eu; \
+    abuild-keygen -a -n; \
+    cp /root/.config/abuild/*.pub /etc/apk/keys/; \
+    export REPODEST=/packages; mkdir -p "$REPODEST"; abuild -F -r; \
+    mkdir /out; \
+    find "$REPODEST" -type f -name 'max2tg-ffmpeg-minimal-7.1.6-r1.apk' -exec cp {} /out/ \;; \
+    test -s /out/max2tg-ffmpeg-minimal-7.1.6-r1.apk; \
+    cp /root/.config/abuild/*.pub /out/; \
+    grep -qi 'Lesser General Public License' /evidence/license.txt; \
+    cp APKBUILD /evidence/; cd /evidence; sha256sum * > SHA256SUMS
+
+FROM scratch AS ffmpeg-source
+COPY --from=ffmpeg-builder /evidence/ /
+
+FROM python-base AS base
+ENV PYTHONUNBUFFERED=1
+COPY --from=ffmpeg-builder /out/ /tmp/ffmpeg-apk/
+RUN set -eu; \
+    cp /tmp/ffmpeg-apk/*.pub /etc/apk/keys/; \
+    apk add --no-cache /tmp/ffmpeg-apk/max2tg-ffmpeg-minimal-7.1.6-r1.apk rlottie libjpeg-turbo zlib libwebp libwebpdemux libwebpmux openjpeg freetype lcms2; \
+    for key in /tmp/ffmpeg-apk/*.pub; do rm "/etc/apk/keys/$(basename "$key")"; done; \
+    rm -rf /tmp/ffmpeg-apk; ffmpeg -version; ldd /usr/bin/ffmpeg
+WORKDIR /app
+COPY --from=builder /usr/local/lib/python3.12/site-packages/ /usr/local/lib/python3.12/site-packages/
+COPY app /app/app
+COPY VERSION /app/VERSION
+RUN python -m pip check && python -c "from importlib.metadata import version; assert version('pip') == '26.3.1'; import pydantic_core._pydantic_core, pymax; from app.pymax_client import PyMaxClient"
+
+FROM base AS test
+COPY tests /app/tests
+COPY conftest.py pytest.ini /app/
+RUN pip install --no-cache-dir pytest pytest-asyncio pytest-timeout
+RUN --network=none timeout -k 5s 120s python -m pytest -q --timeout=45
+
+FROM base AS runtime
+RUN python -m pip check \
+    && python -c "from importlib.metadata import distributions; from pip._vendor.packaging.requirements import Requirement; assert not any(req.name.lower() == 'pip' and (req.marker is None or req.marker.evaluate({'extra': ''})) for req in (Requirement(r) for d in distributions() for r in (d.requires or [])))" \
+    && python -m pip uninstall -y pip \
+    && rm -rf /usr/local/lib/python3.12/ensurepip \
+    && python -c "from importlib.util import find_spec; assert find_spec('pip') is None and find_spec('ensurepip') is None; import pymax, pydantic_core._pydantic_core; from app.pymax_client import PyMaxClient"
+RUN addgroup -g 10001 max2tg && adduser -D -u 10001 -G max2tg -s /sbin/nologin max2tg \
+    && mkdir -p /app/state /app/logs && chown 10001:10001 /app/state /app/logs && chmod 0700 /app/state /app/logs
+ENV HOME=/home/max2tg
+USER 10001:10001
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD python -c "import os,sys,urllib.request; port=os.environ.get('HEALTH_PORT'); sys.exit(0) if not port else sys.exit(0 if urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=3).status == 200 else 1)"
+CMD ["python", "-m", "app.main"]
