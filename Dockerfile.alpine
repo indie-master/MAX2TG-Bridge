@@ -47,6 +47,7 @@ COPY security/alpine/APKBUILD /build/APKBUILD
 # Build and sign a local package; only its public key enters runtime.
 RUN set -eu; \
     abuild-keygen -a -n; \
+    cp /root/.config/abuild/*.pub /etc/apk/keys/; \
     export REPODEST=/packages; mkdir -p "$REPODEST"; abuild -F -r; \
     mkdir /out; \
     find "$REPODEST" -type f -name 'max2tg-ffmpeg-minimal-7.1.6-r1.apk' -exec cp {} /out/ \;; \
