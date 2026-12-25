@@ -62,9 +62,9 @@ docker build -f "$dockerfile" "${args[@]}" --target ffmpeg-source --output "type
 cp "$dockerfile" "$out/ffmpeg-source/Dockerfile"
 (cd "$out/ffmpeg-source" && sha256sum -c SHA256SUMS && sha256sum Dockerfile >> SHA256SUMS)
 bench_rc=0
-docker run --rm -i --network none --cpus 2 --memory 768m --cap-drop ALL --security-opt no-new-privileges "$id" \
+docker run --rm -i --network none --cpus 2 --memory 768m --cap-drop ALL --security-opt no-new-privileges \
   --mount "type=bind,src=$(pwd)/tests/fixtures,dst=/fixtures,readonly" \
-  python - < scripts/sec-benchmark.py > "$out/benchmark.json" || bench_rc=$?
+  "$id" python - < scripts/sec-benchmark.py > "$out/benchmark.json" || bench_rc=$?
 printf '%s\n' "$bench_rc" > "$out/benchmark.exit"
 # Do not terminate early on findings; preserve both complete scanner reports.
 python_rc=0

@@ -11,8 +11,8 @@ def main():
     findings = json.loads((root / "ffmpeg-source-findings.json").read_text())
     alpine = root / "alpine"
     objects = set((alpine / "ffmpeg-source/compiled-objects.txt").read_text().splitlines())
-    if not objects or not findings:
-        raise ValueError("Missing compiled objects or FFmpeg source findings")
+    if not objects or not isinstance(findings, list):
+        raise ValueError("Missing compiled objects or invalid FFmpeg source report")
     identity = json.loads((alpine / "oci-identity.json").read_text())
     result = []
     for finding in findings:
