@@ -1,0 +1,27 @@
+# The exact patched Debian source tree is supplied by Dockerfile.alpine.
+pkgname=max2tg-ffmpeg-minimal
+pkgver=7.1.6
+pkgrel=1
+pkgdesc="Minimal FFmpeg (Debian 7:7.1.6-0+deb13u1 source) for MAX2TG"
+url="https://ffmpeg.org/"
+arch="all"
+license="LGPL-2.1-or-later"
+depends="opus libvpx"
+options="!check !strip"
+builddir="$startdir/ffmpeg-source"
+build() {
+    ./configure --prefix=/usr/local --disable-autodetect --disable-everything \
+      --disable-network --disable-shared --enable-static --disable-doc --disable-debug \
+      --disable-ffplay --disable-ffprobe --enable-ffmpeg \
+      --enable-avdevice --enable-indev=lavfi \
+      --enable-protocol=pipe --enable-demuxer=ogg,matroska --enable-muxer=ogg,gif,webm \
+      --enable-decoder=opus,vp8,vp9,wrapped_avframe,pcm_s16le --enable-parser=opus,vp8,vp9 \
+      --enable-encoder=libopus,gif,libvpx_vp9 --enable-bsf=vp9_superframe --enable-libopus --enable-libvpx \
+      --enable-filter=scale,fps,format,aformat,aresample,anull,null,trim,atrim,sine,testsrc2
+    make -j2 ffmpeg
+}
+package() {
+    install -Dm755 ffmpeg "$pkgdir"/usr/local/bin/ffmpeg
+    install -Dm644 debian/copyright "$pkgdir"/usr/share/licenses/$pkgname/copyright
+    install -Dm644 COPYING.LGPLv2.1 "$pkgdir"/usr/share/licenses/$pkgname/COPYING.LGPLv2.1
+}
