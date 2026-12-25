@@ -1,5 +1,6 @@
 """Offline, deterministic, same-runner bridge microbenchmark (not live throughput)."""
 import asyncio
+import base64
 import io
 import json
 import os
@@ -72,12 +73,9 @@ def main():
     assert os.getuid() == 10001
     webp = io.BytesIO()
     Image.new("RGBA", (256, 256), (220, 30, 60, 128)).save(webp, format="WEBP")
-    webm = checked_run("ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
-                       "-f", "lavfi", "-i", "testsrc2=size=128x128:rate=15",
-                       "-t", "1", "-threads", "1", "-c:v", "libvpx-vp9", "-f", "webm", "pipe:1")
-    ogg = checked_run("ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
-                      "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
-                      "-c:a", "libopus", "-f", "ogg", "pipe:1")
+    fixtures = Path("/fixtures")
+    webm = base64.b64decode((fixtures / "synthetic-vp9.webm.b64").read_bytes(), validate=True)
+    ogg = base64.b64decode((fixtures / "synthetic-opus.ogg.b64").read_bytes(), validate=True)
     actions = {
         "import_startup": lambda: checked_run(sys.executable, "-c", "import app.main"),
         "sqlite_500_rows": sqlite_workload,

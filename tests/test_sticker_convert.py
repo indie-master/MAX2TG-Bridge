@@ -1,4 +1,5 @@
-import asyncio
+import base64
+from pathlib import Path
 import gzip
 import io
 import json
@@ -7,13 +8,11 @@ import pytest
 from app.sticker_convert import sticker_to_gif
 
 
+@pytest.mark.parametrize("codec", ["vp8", "vp9"])
 @pytest.mark.asyncio
-async def test_real_webm_to_animated_gif():
-    p=await asyncio.create_subprocess_exec("ffmpeg","-hide_banner","-loglevel","error",
-        "-f","lavfi","-i","testsrc2=size=64x64:rate=15","-t","0.5","-c:v","libvpx-vp9",
-        "-threads","1","-f","webm","pipe:1",stdout=asyncio.subprocess.PIPE)
-    data,_=await p.communicate()
-    assert p.returncode==0
+async def test_real_webm_to_animated_gif(codec):
+    data = base64.b64decode((Path(__file__).parent / "fixtures" /
+                            f"synthetic-{codec}.webm.b64").read_bytes(), validate=True)
     gif=await sticker_to_gif(data,"video/webm",1000000)
     assert gif
     with Image.open(io.BytesIO(gif)) as im:

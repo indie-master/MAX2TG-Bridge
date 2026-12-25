@@ -39,7 +39,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --progress-bar off -r requirements.txt
 
 FROM python-base AS ffmpeg-builder
-RUN apk add --no-cache alpine-sdk linux-headers nasm pkgconf opus-dev libvpx-dev
+RUN apk add --no-cache alpine-sdk linux-headers nasm pkgconf opus-dev
 WORKDIR /build
 COPY --from=source-download /ffmpeg-source/ /build/ffmpeg-source/
 COPY --from=source-download /evidence/ /evidence/
@@ -50,8 +50,8 @@ RUN set -eu; \
     cp /root/.config/abuild/*.pub /etc/apk/keys/; \
     export REPODEST=/packages; mkdir -p "$REPODEST"; abuild -F -r; \
     mkdir /out; \
-    find "$REPODEST" -type f -name 'max2tg-ffmpeg-minimal-7.1.6-r1.apk' -exec cp {} /out/ \;; \
-    test -s /out/max2tg-ffmpeg-minimal-7.1.6-r1.apk; \
+    find "$REPODEST" -type f -name 'max2tg-ffmpeg-minimal-7.1.6-r2.apk' -exec cp {} /out/ \;; \
+    test -s /out/max2tg-ffmpeg-minimal-7.1.6-r2.apk; \
     cp /root/.config/abuild/*.pub /out/; \
     grep -qi 'Lesser General Public License' /evidence/license.txt; \
     cp APKBUILD /evidence/; cd /evidence; sha256sum * > SHA256SUMS
@@ -61,12 +61,11 @@ COPY --from=ffmpeg-builder /evidence/ /
 
 FROM python-base AS base
 ENV PYTHONUNBUFFERED=1
-COPY --from=ffmpeg-builder /out/ /tmp/ffmpeg-apk/
-RUN set -eu; \
+RUN --mount=type=bind,from=ffmpeg-builder,source=/out,target=/tmp/ffmpeg-apk,readonly set -eu; \
     cp /tmp/ffmpeg-apk/*.pub /etc/apk/keys/; \
-    apk add --no-cache /tmp/ffmpeg-apk/max2tg-ffmpeg-minimal-7.1.6-r1.apk rlottie libjpeg-turbo zlib libwebp libwebpdemux libwebpmux openjpeg freetype lcms2; \
+    apk add --no-cache /tmp/ffmpeg-apk/max2tg-ffmpeg-minimal-7.1.6-r2.apk rlottie libjpeg-turbo zlib libwebp libwebpdemux libwebpmux openjpeg freetype lcms2; \
     for key in /tmp/ffmpeg-apk/*.pub; do rm "/etc/apk/keys/$(basename "$key")"; done; \
-    rm -rf /tmp/ffmpeg-apk; ffmpeg -version; ldd /usr/bin/ffmpeg
+    ffmpeg -version; ldd /usr/bin/ffmpeg
 WORKDIR /app
 COPY --from=builder /usr/local/lib/python3.12/site-packages/ /usr/local/lib/python3.12/site-packages/
 COPY app /app/app

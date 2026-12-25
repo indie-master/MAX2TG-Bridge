@@ -148,7 +148,8 @@ if __name__ == "__main__":
             raise SystemExit(2)
         os.execv(os.path.realpath(executable),["ffmpeg","-nostdin","-hide_banner","-loglevel","error",
             "-threads","1","-filter_threads","1","-max_alloc","67108864",
-            "-protocol_whitelist","pipe","-f","webm","-i","pipe:0","-t","3.1",
+            "-protocol_whitelist","pipe","-max_pixels","4194304","-f","webm","-i","pipe:0","-t","3.1",
+            "-map","0:v:0","-map_metadata","-1","-sn","-dn",
             "-vf","fps=15,scale=256:256:force_original_aspect_ratio=decrease:flags=lanczos",
             "-an","-loop","0","-fs",str(MAX_OUTPUT),"-f","gif","pipe:1"])
     data = sys.stdin.buffer.read(MAX_INPUT+1)
