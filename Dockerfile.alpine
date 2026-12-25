@@ -47,13 +47,12 @@ COPY security/alpine/APKBUILD /build/APKBUILD
 # Build and sign a local package; only its public key enters runtime.
 RUN set -eu; \
     abuild-keygen -a -n; \
-    abuild -F -r; \
+    export REPODEST=/packages; mkdir -p "$REPODEST"; abuild -F -r; \
     mkdir /out; \
-    find /root/packages -type f -name 'max2tg-ffmpeg-minimal-7.1.6-r1.apk' -exec cp {} /out/ \;; \
+    find "$REPODEST" -type f -name 'max2tg-ffmpeg-minimal-7.1.6-r1.apk' -exec cp {} /out/ \;; \
     test -s /out/max2tg-ffmpeg-minimal-7.1.6-r1.apk; \
-    cp /root/.abuild/*.pub /out/; \
-    ff=/build/ffmpeg-source/ffmpeg; "$ff" -buildconf > /evidence/buildconf.txt 2>&1; \
-    "$ff" -L > /evidence/license.txt 2>&1; grep -qi 'Lesser General Public License' /evidence/license.txt; \
+    cp /root/.config/abuild/*.pub /out/; \
+    grep -qi 'Lesser General Public License' /evidence/license.txt; \
     cp APKBUILD /evidence/; cd /evidence; sha256sum * > SHA256SUMS
 
 FROM scratch AS ffmpeg-source
@@ -66,7 +65,7 @@ RUN set -eu; \
     cp /tmp/ffmpeg-apk/*.pub /etc/apk/keys/; \
     apk add --no-cache /tmp/ffmpeg-apk/max2tg-ffmpeg-minimal-7.1.6-r1.apk rlottie libjpeg-turbo zlib libwebp libwebpdemux libwebpmux openjpeg freetype lcms2; \
     for key in /tmp/ffmpeg-apk/*.pub; do rm "/etc/apk/keys/$(basename "$key")"; done; \
-    rm -rf /tmp/ffmpeg-apk; ffmpeg -version; ldd /usr/local/bin/ffmpeg
+    rm -rf /tmp/ffmpeg-apk; ffmpeg -version; ldd /usr/bin/ffmpeg
 WORKDIR /app
 COPY --from=builder /usr/local/lib/python3.12/site-packages/ /usr/local/lib/python3.12/site-packages/
 COPY app /app/app

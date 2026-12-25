@@ -49,7 +49,7 @@ fi
 "${run[@]}" ffmpeg -L > "$out/runtime-license.txt" 2>&1
 grep -qi 'Lesser General Public License' "$out/runtime-license.txt"
 if grep -Eq -- '--enable-(gpl|nonfree)' "$out/ffmpeg.txt"; then exit 1; fi
-"${run[@]}" ldd /usr/local/bin/ffmpeg > "$out/ffmpeg-linked.txt"
+"${run[@]}" sh -ec 'ldd "$(command -v ffmpeg)"' > "$out/ffmpeg-linked.txt"
 docker build -f "$dockerfile" "${args[@]}" --target ffmpeg-source --output "type=local,dest=$out/ffmpeg-source" .
 cp "$dockerfile" "$out/ffmpeg-source/Dockerfile"
 (cd "$out/ffmpeg-source" && sha256sum -c SHA256SUMS && sha256sum Dockerfile >> SHA256SUMS)

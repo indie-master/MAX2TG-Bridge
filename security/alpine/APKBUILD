@@ -10,7 +10,7 @@ depends="opus libvpx"
 options="!check !strip"
 builddir="$startdir/ffmpeg-source"
 build() {
-    ./configure --prefix=/usr/local --disable-autodetect --disable-everything \
+    ./configure --prefix=/usr --disable-autodetect --disable-everything \
       --disable-network --disable-shared --enable-static --disable-doc --disable-debug \
       --disable-ffplay --disable-ffprobe --enable-ffmpeg \
       --enable-avdevice --enable-indev=lavfi \
@@ -19,9 +19,11 @@ build() {
       --enable-encoder=libopus,gif,libvpx_vp9 --enable-bsf=vp9_superframe --enable-libopus --enable-libvpx \
       --enable-filter=scale,fps,format,aformat,aresample,anull,null,trim,atrim,sine,testsrc2
     make -j2 ffmpeg
+    ./ffmpeg -buildconf > /evidence/buildconf.txt 2>&1
+    ./ffmpeg -L > /evidence/license.txt 2>&1
 }
 package() {
-    install -Dm755 ffmpeg "$pkgdir"/usr/local/bin/ffmpeg
+    install -Dm755 ffmpeg "$pkgdir"/usr/bin/ffmpeg
     install -Dm644 debian/copyright "$pkgdir"/usr/share/licenses/$pkgname/copyright
     install -Dm644 COPYING.LGPLv2.1 "$pkgdir"/usr/share/licenses/$pkgname/COPYING.LGPLv2.1
 }
