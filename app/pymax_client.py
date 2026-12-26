@@ -9,7 +9,7 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import aiohttp
@@ -19,6 +19,14 @@ from app.config import Settings
 from app.pymax_auth import build_pymax_client
 from app.message_compat import send_literal_max_message, find_max_callback
 from pymax.exceptions import ApiError, UploadError
+from pymax.api.uploads.payloads import VoiceAttachPayload
+from pydantic import Field
+
+
+class _NativeAudioAttachPayload(VoiceAttachPayload):
+    """Native audio references an audioId, never a video upload credential."""
+    token: Literal[""] = Field(default_factory=str, validate_default=True, frozen=True)
+
 
 log = logging.getLogger(__name__)
 
@@ -569,7 +577,6 @@ async def _upload_voice_without_mangled_user_agent(self, voice):
     """
     from http import HTTPStatus
 
-    from pymax.api.uploads.payloads import VoiceAttachPayload
 
     logger = log
 
@@ -646,9 +653,8 @@ async def _upload_voice_without_mangled_user_agent(self, voice):
                     # serialize this attach as {_type: AUDIO, audioId: ...}
                     # instead of naming a video-pipeline token MAX can
                     # never resolve. See this function's docstring.
-                    return VoiceAttachPayload(
+                    return _NativeAudioAttachPayload(
                         video_id=video_id,
-                        token="",
                         duration=await voice.get_duration(),
                         wave=b"\x00" * 80,
                     )

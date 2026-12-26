@@ -74,3 +74,32 @@ async def test_static_sticker_rejects_wrong_format_and_size():
     assert await sticker_to_png(data.getvalue(), 100000) is None
     assert await sticker_to_png(b"x" * (4 * 1024 * 1024 + 1), 100000) is None
     assert await sticker_to_png(b"not a webp", 100000) is None
+
+
+@pytest.mark.asyncio
+async def test_cancel_sticker_kills_isolated_process_group(monkeypatch):
+    import asyncio
+    import signal
+    from unittest.mock import AsyncMock, MagicMock
+
+    started = asyncio.Event()
+    proc = MagicMock(pid=12345)
+    proc.wait = AsyncMock(return_value=-9)
+
+    async def communicate(_data):
+        started.set()
+        await asyncio.Event().wait()
+
+    proc.communicate = communicate
+    spawn = AsyncMock(return_value=proc)
+    kill_group = MagicMock()
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr("app.sticker_convert.os.killpg", kill_group)
+    task = asyncio.create_task(sticker_to_gif(b"data", "video/webm", 1000000))
+    await asyncio.wait_for(started.wait(), 3)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert spawn.await_args.kwargs["start_new_session"] is True
+    kill_group.assert_called_once_with(proc.pid, signal.SIGKILL)
+    proc.wait.assert_awaited_once()

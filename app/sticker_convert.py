@@ -9,6 +9,7 @@ import math
 import os
 import resource
 import shutil
+import signal
 import sys
 import tempfile
 from PIL import Image
@@ -96,15 +97,17 @@ async def _convert(data, mime, limit):
         return None
     cmd = [sys.executable,"-m","app.sticker_convert",mime]
     proc = await asyncio.create_subprocess_exec(*cmd,stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
+                stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL,
+                start_new_session=True)
     try:
         result,_ = await asyncio.wait_for(proc.communicate(data),30)
     except (TimeoutError, asyncio.CancelledError) as exc:
-        if proc.returncode is None:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
+        # The worker may have started FFmpeg; kill the entire isolated
+        # process group, even if the group leader has already exited.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         await proc.wait()
         if isinstance(exc,asyncio.CancelledError):
             raise
@@ -138,20 +141,27 @@ async def sticker_to_gif(data, mime, limit):
     return result
 
 
+async def _render_webm_worker():
+    """Run FFmpeg with inherited resource limits and the worker's pipes."""
+    executable = shutil.which("ffmpeg")
+    if not executable:
+        return 2
+    proc = await asyncio.create_subprocess_exec(
+        os.path.realpath(executable), "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-threads", "1", "-filter_threads", "1", "-max_alloc", "67108864",
+        "-protocol_whitelist", "pipe", "-max_pixels", "4194304", "-f", "webm", "-i", "pipe:0",
+        "-t", "3.1", "-map", "0:v:0", "-map_metadata", "-1", "-sn", "-dn",
+        "-vf", "fps=15,scale=256:256:force_original_aspect_ratio=decrease:flags=lanczos",
+        "-an", "-loop", "0", "-fs", str(MAX_OUTPUT), "-f", "gif", "pipe:1")
+    return await proc.wait()
+
+
 if __name__ == "__main__":
     # Native renderer handles untrusted JSON in a killable subprocess.
     resource.setrlimit(resource.RLIMIT_CPU,(15,15))
     resource.setrlimit(resource.RLIMIT_AS,(512*1024*1024,512*1024*1024))
     if len(sys.argv)==2 and sys.argv[1]=="video/webm":
-        executable = shutil.which("ffmpeg")
-        if not executable:
-            raise SystemExit(2)
-        os.execv(os.path.realpath(executable),["ffmpeg","-nostdin","-hide_banner","-loglevel","error",
-            "-threads","1","-filter_threads","1","-max_alloc","67108864",
-            "-protocol_whitelist","pipe","-max_pixels","4194304","-f","webm","-i","pipe:0","-t","3.1",
-            "-map","0:v:0","-map_metadata","-1","-sn","-dn",
-            "-vf","fps=15,scale=256:256:force_original_aspect_ratio=decrease:flags=lanczos",
-            "-an","-loop","0","-fs",str(MAX_OUTPUT),"-f","gif","pipe:1"])
+        raise SystemExit(asyncio.run(_render_webm_worker()))
     data = sys.stdin.buffer.read(MAX_INPUT+1)
     if len(data)>MAX_INPUT:
         raise SystemExit(2)

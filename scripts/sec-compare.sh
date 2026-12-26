@@ -76,6 +76,12 @@ if [[ $variant == alpine && ${SEC_OCI:-0} == 1 ]]; then
   docker save -o "$archive" "$id"
   python3 scripts/sec-oci-export.py "$archive" "$out/oci" "$id"
   rm -f "$archive"
+  # Bind compiled-source evidence to the actual installed executable.
+  "${run[@]}" sh -ec 'sha256sum /usr/bin/ffmpeg | cut -d " " -f 1' > "$out/runtime-ffmpeg.sha256"
+  cmp "$out/ffmpeg-source/ffmpeg-binary.sha256" "$out/runtime-ffmpeg.sha256"
+  # Exercise the Pillow backport on this exact runtime ID, not only the test stage.
+  docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges "$id" \
+    python - < scripts/sec-runtime-pillow.py > "$out/runtime-pillow.txt"
   python3 scripts/sec-oci-verify.py "$out/oci" "$id" > "$out/oci-identity.json"
   digest="$(jq -er .manifest_digest "$out/oci-identity.json")"
   scan=(--input "$out/oci@$digest")
@@ -90,7 +96,7 @@ if [[ $variant == alpine && ${SEC_OCI:-0} == 1 ]]; then
   cmp "$out/oci-identity.json" "$out/oci-identity-after.json"
   jq -e --arg id "$id" '.Metadata.ImageID == $id' "$out/image-vuln.json"
   printf '%s\n' "${GITHUB_SHA:?}" > "$out/source-commit.txt"
-  (cd "$out" && sha256sum oci-identity.json image-vuln.json sbom.cdx.json python.json resolved.txt image-id.txt source-commit.txt ffmpeg-source/SHA256SUMS > scan-evidence.sha256)
+  (cd "$out" && sha256sum oci-identity.json oci-identity-after.json image-vuln.json sbom.cdx.json python.json resolved.txt image-id.txt source-commit.txt ffmpeg-source/SHA256SUMS runtime-ffmpeg.sha256 runtime-pillow.txt runtime-license.txt opus-license.txt opus-package.txt ffmpeg-package.txt benchmark.json test.exit build.exit benchmark.exit python.exit trivy.exit > scan-evidence.sha256)
 fi
 test "$(docker image inspect --format '{{.Id}}' "$image")" = "$id"
 jq -e '(.Results | type) == "array"' "$out/image-vuln.json"

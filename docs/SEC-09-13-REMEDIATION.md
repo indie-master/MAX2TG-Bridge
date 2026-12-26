@@ -63,3 +63,57 @@ Status: NO-GO, until both native builds and all security checks are verified.
 References: https://security-tracker.debian.org/tracker/source-package/ffmpeg,
 https://github.com/advisories/GHSA-rr9w-vmjp-9cg9,
 https://trivy.dev/docs/latest/target/container_image/.
+
+## 2026-12-26 — evidence checkpoint (run 51807630417)
+
+Exact input HEAD: `99c490b1c4780d860fd406e9bbe856b55a41d2b8`.
+[Native CI run](https://github.com/indie-master/MAX2TG-Bridge/actions/runs/51807630417).
+All three downloaded ZIP SHA256 digests match the GitHub artifact metadata.
+Both native Alpine builds, 904 tests + 5 subtests per architecture and the
+runtime benchmark passed; the strict scanner/gate jobs failed. Independently
+reverified both complete OCI layouts, all descriptor bytes and layer diff IDs,
+and the archived source/evidence checksums locally.
+
+| Architecture | Verified local OCI manifest SHA256 |
+| --- | --- |
+| amd64 | c6197d03e7a56c278620bbc4b5a2e89b4a50b0e881cdf2a25c8c7583c8e49550 |
+| arm64 | fed8d05559d5eb24e5c300d7428db7bfa3fa706346e9cd567e8c09c5614a4513 |
+
+Each architecture retained all 78 source findings. The updated triage script
+was replayed against both archived evidence sets:
+
+- 71 mapped objects not built (mapping review still required, not VEX).
+- 3 affected components disabled: CVE-2026-125224 (Vorbis parser and decoder;
+  callback is conditional in 7.1.6; compare upstream [fix](https://github.com/FFmpeg/FFmpeg/commit/90f5e61a1da2dcc0050169af8ca593530f26071b)),
+  CVE-2026-125263 (liblcevc), CVE-2026-156395 (Vulkan/scale_vulkan).
+- CVE-2026-151033: exact backport hash and native odd-width regression PASS.
+- CVE-2026-38350: exact backport present; targeted direct regression remains
+  outstanding.
+- CVE-2026-137076 and CVE-2026-150646: process isolation/fixed scaling
+  arguments mitigate the cited scenarios in the bridge; underlying source
+  is not proven fixed. No waiver.
+
+Pillow CVE-2026-137940 is the only raw Alpine Trivy finding on each
+architecture; pip-audit likewise fails. The pinned source patch and existing
+test-stage regressions pass, but upstream [latest release](https://github.com/python-pillow/Pillow/releases/latest)
+is still 13.0.0 as verified on 2026-12-26. No fictitious version or exclusion.
+The next run tests the division/modulo regression on the exact runtime ID
+and binds it and the compiled/installed FFmpeg executable SHA256 to the
+scan evidence.
+
+Bandit reported B106 (empty AUDIO wire token) and B606 (worker execv).
+The native AUDIO payload now has an immutable empty-only field contract,
+with tests for serialization and rejection of video credentials. The
+decoder worker now uses inherited pipes and limits, an isolated process
+group and group cancellation to avoid a surviving FFmpeg subprocess.
+Local manual VP8/VP9 conversion and a real cancellation test with a
+synthetic sleeping child passed; the new native CI must verify the changes.
+
+The previous CI confirmed the LGPL runtime banner and the Opus 1.6.1
+BSD-3-Clause notice and package version on both architectures. Durable
+corresponding-source distribution and complete redistribution review remain
+release prerequisites. No registry publication or production change.
+
+**Decision: NO-GO.** No scanner suppression; raw source and runtime findings
+remain blocking. The new commit requires its own CI evidence, not the
+historical digests above.

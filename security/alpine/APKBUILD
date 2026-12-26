@@ -25,6 +25,7 @@ build() {
       -lopus -lm -pthread -ldl
     /tmp/max2tg-hflip-regression > /evidence/hflip-regression.txt
     cat /evidence/hflip-regression.txt
+    sha256sum ffmpeg | cut -d " " -f 1 > /evidence/ffmpeg-binary.sha256
     ./ffmpeg -buildconf > /evidence/buildconf.txt 2>&1
     ./ffmpeg -L > /evidence/license.txt 2>&1
     cp config.h config_components.h /evidence/

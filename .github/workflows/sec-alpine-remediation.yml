@@ -84,6 +84,7 @@ jobs:
         run: |
           python3 scripts/test-sec-oci-verify.py
           python3 scripts/test-sec-oci-export.py
+          python3 scripts/test-sec-triage.py
       - name: Static Python security scan
         run: |
           set -euo pipefail

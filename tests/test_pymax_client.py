@@ -1133,6 +1133,17 @@ class TestVoiceUploadUserAgentPatch:
         assert "token" not in serialized
         assert serialized["_type"].value == "AUDIO"
 
+    def test_native_audio_rejects_video_credentials(self):
+        from app.pymax_client import _NativeAudioAttachPayload
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            _NativeAudioAttachPayload(video_id=42, token="unexpected")
+        payload = _NativeAudioAttachPayload(video_id=42)
+        with pytest.raises(ValidationError):
+            payload.token = "unexpected"
+        assert payload.model_dump(by_alias=True)["audioId"] == 42
+
     async def test_patching_twice_is_a_no_op(self):
         _patch_voice_upload_user_agent()
         _patch_voice_upload_user_agent()
