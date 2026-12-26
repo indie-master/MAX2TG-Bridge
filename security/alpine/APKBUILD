@@ -1,26 +1,36 @@
 # The exact patched Debian source tree is supplied by Dockerfile.alpine.
 pkgname=max2tg-ffmpeg-minimal
 pkgver=7.1.6
-pkgrel=1
+pkgrel=4
 pkgdesc="Minimal FFmpeg (Debian 7:7.1.6-0+deb13u1 source) for MAX2TG"
 url="https://ffmpeg.org/"
 arch="all"
 license="LGPL-2.1-or-later"
-depends="opus libvpx"
+depends="opus"
 options="!check !strip"
 builddir="$startdir/ffmpeg-source"
 build() {
     ./configure --prefix=/usr --disable-autodetect --disable-everything \
       --disable-network --disable-shared --enable-static --disable-doc --disable-debug \
       --disable-ffplay --disable-ffprobe --enable-ffmpeg \
-      --enable-avdevice --enable-indev=lavfi \
-      --enable-protocol=pipe --enable-demuxer=ogg,matroska --enable-muxer=ogg,gif,webm \
-      --enable-decoder=opus,vp8,vp9,wrapped_avframe,pcm_s16le --enable-parser=opus,vp8,vp9 \
-      --enable-encoder=libopus,gif,libvpx_vp9 --enable-bsf=vp9_superframe --enable-libopus --enable-libvpx \
-      --enable-filter=scale,fps,format,aformat,aresample,anull,null,trim,atrim,sine,testsrc2
+      --disable-avdevice \
+      --enable-protocol=pipe --enable-demuxer=ogg,matroska --enable-muxer=ogg,gif \
+      --enable-decoder=opus,vp8,vp9 --enable-parser=opus,vp8,vp9 \
+      --enable-encoder=libopus,gif --enable-libopus \
+      --enable-filter=scale,fps,format,aformat,aresample,anull,null,trim,atrim
     make -j2 ffmpeg
+    cc -I. /evidence/hflip-regression.c -o /tmp/max2tg-hflip-regression \
+      -Wl,--start-group libavfilter/libavfilter.a libavcodec/libavcodec.a libavformat/libavformat.a \
+      libswscale/libswscale.a libswresample/libswresample.a libavutil/libavutil.a -Wl,--end-group \
+      -lopus -lm -pthread -ldl
+    /tmp/max2tg-hflip-regression > /evidence/hflip-regression.txt
+    cat /evidence/hflip-regression.txt
+    sha256sum ffmpeg | cut -d " " -f 1 > /evidence/ffmpeg-binary.sha256
     ./ffmpeg -buildconf > /evidence/buildconf.txt 2>&1
     ./ffmpeg -L > /evidence/license.txt 2>&1
+    cp config.h config_components.h /evidence/
+    find . -type f -name '*.o' | LC_ALL=C sort > /evidence/compiled-objects.txt
+    test -s /evidence/compiled-objects.txt
 }
 package() {
     install -Dm755 ffmpeg "$pkgdir"/usr/bin/ffmpeg

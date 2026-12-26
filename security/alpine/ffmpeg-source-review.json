@@ -1,0 +1,392 @@
+{
+  "CVE-2026-107675": {
+    "object": "libavformat/libssh.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-107675",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-107678": {
+    "object": "libavformat/mov.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-107678",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-107696": {
+    "object": "libavformat/rtsp.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-107696",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-120210": {
+    "object": "libavformat/imfdec.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-120210",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-125198": {
+    "object": "libavcodec/mediacodec_wrapper.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-125198",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-125208": {
+    "object": "libavcodec/v4l2_buffers.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-125208",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-125224": {
+    "object": "libavcodec/vorbis_parser.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-125224",
+    "review": "The common Vorbis parser object may be built for Ogg headers. The problematic codec-parser callback is conditional on CONFIG_VORBIS_PARSER in 7.1.6; check config_components.h, not only object presence. Ogg demux still warrants review."
+  },
+  "CVE-2026-125228": {
+    "object": "libavcodec/vorbisenc.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-125228",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-125236": {
+    "object": "libavcodec/vvc/refs.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-125236",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-125242": {
+    "object": "libavcodec/vdpau.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-125242",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-125243": {
+    "object": "libavcodec/jpeglsdec.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-125243",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-125245": {
+    "object": "libavcodec/mjpegdec.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-125245",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-125252": {
+    "object": "libavcodec/vaapi_decode.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-125252",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-125263": {
+    "object": null,
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-125263",
+    "review": "Advisory concerns 9.x LCEVC enhancement; inspect source version and config. Not a waiver."
+  },
+  "CVE-2026-125270": {
+    "object": "libavcodec/v4l2_buffers.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-125270",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-135715": {
+    "object": "libavformat/movenc.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-135715",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-135733": {
+    "object": "libavfilter/f_zmq.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-135733",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-137076": {
+    "object": null,
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-137076",
+    "review": "One subprocess per input, no cross-user decoder-context reuse by the bridge; underlying source remains unresolved."
+  },
+  "CVE-2026-150003": {
+    "object": "libswscale/cms.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-150003",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-150646": {
+    "object": null,
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-150646",
+    "review": "Scaler is present; app fixes Lanczos filter and does not accept user filter parameters. Source advisory remains unresolved."
+  },
+  "CVE-2026-151018": {
+    "object": "libavfilter/af_tremolo.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151018",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151019": {
+    "object": "libavfilter/f_drawgraph.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151019",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151020": {
+    "object": "libavfilter/vf_v360.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151020",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151021": {
+    "object": "libavfilter/vf_v360.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151021",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151022": {
+    "object": "libavfilter/af_ladspa.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151022",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151023": {
+    "object": "libavfilter/af_flanger.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151023",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151024": {
+    "object": "libavfilter/af_vibrato.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151024",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151025": {
+    "object": "libavfilter/vf_stereo3d.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151025",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151026": {
+    "object": "libavfilter/af_mcompand.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151026",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151027": {
+    "object": "libavfilter/vf_drawvg.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151027",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151028": {
+    "object": "libavfilter/vf_vaguedenoiser.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151028",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151029": {
+    "object": "libavfilter/avf_showfreqs.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151029",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151030": {
+    "object": "libavfilter/af_headphone.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151030",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151031": {
+    "object": "libavfilter/textutils.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151031",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151032": {
+    "object": "libavfilter/af_aecho.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151032",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151033": {
+    "object": "libavfilter/vf_hflip.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151033",
+    "review": "hflip compilation unit is present via FFmpeg CLI autorotation dependencies. Official upstream commit 24f8e5dc69c12bb0eb8bcf471ff00fbb0c9ac49d applies with no fuzz to the 7.1.6 source. Preserve raw advisory and verify native build."
+  },
+  "CVE-2026-151034": {
+    "object": "libavfilter/avf_showvolume.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151034",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151035": {
+    "object": "libavfilter/vf_removelogo.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151035",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151036": {
+    "object": "libavfilter/vf_waveform.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151036",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151037": {
+    "object": "libavfilter/vf_smartblur.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151037",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151038": {
+    "object": "libavfilter/vf_removegrain.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151038",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151039": {
+    "object": "libavfilter/vf_swapuv.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151039",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151040": {
+    "object": "libavfilter/af_headphone.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151040",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151041": {
+    "object": "libavfilter/vf_dctdnoiz.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151041",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151042": {
+    "object": "libavfilter/vf_dctdnoiz.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151042",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151043": {
+    "object": "libavfilter/af_vibrato.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151043",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151044": {
+    "object": "libavfilter/vf_histogram.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151044",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-151045": {
+    "object": "libavfilter/src_movie.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-151045",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-154765": {
+    "object": "libavcodec/mpegvideo_enc.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-154765",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-154768": {
+    "object": "libavcodec/h274.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-154768",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-155675": {
+    "object": "libavcodec/bsf/setts.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-155675",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156392": {
+    "object": "libavfilter/vf_nlmeans_opencl.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156392",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156393": {
+    "object": "libavfilter/vf_yadif_cuda.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156393",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156394": {
+    "object": "libavfilter/vf_remap_opencl.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156394",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156395": {
+    "object": null,
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156395",
+    "review": "Advisory concerns a Vulkan shader in 8.1+; verify Vulkan config and source version; not a waiver."
+  },
+  "CVE-2026-156396": {
+    "object": "libavfilter/vf_deshake_opencl.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156396",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156397": {
+    "object": "libavfilter/vf_bwdif_cuda.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156397",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156398": {
+    "object": "libavfilter/vf_deshake_opencl.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156398",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156399": {
+    "object": "libavfilter/vf_bilateral_cuda.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156399",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156400": {
+    "object": "libavfilter/vf_colorspace_cuda.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156400",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156401": {
+    "object": "libavfilter/vf_chromakey_cuda.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156401",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156402": {
+    "object": "libavfilter/src_avsynctest.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156402",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156403": {
+    "object": "libavfilter/af_crossfeed.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156403",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156404": {
+    "object": "libavfilter/vf_siti.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156404",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156405": {
+    "object": "libavfilter/af_afir.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156405",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156406": {
+    "object": "libavfilter/af_anlmdn.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156406",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156407": {
+    "object": "libavfilter/vf_varblur.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156407",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156408": {
+    "object": "libavfilter/vf_lensfun.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156408",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156410": {
+    "object": "libavfilter/af_asoftclip.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156410",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156411": {
+    "object": "libavfilter/vf_deshake.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156411",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156412": {
+    "object": "libavfilter/vf_deshake.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156412",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156413": {
+    "object": "libavfilter/f_segment.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156413",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156414": {
+    "object": "libavfilter/vf_morpho.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156414",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156415": {
+    "object": "libavfilter/vf_paletteuse.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156415",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-156416": {
+    "object": "libavfilter/vf_blurdetect.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-156416",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-30999": {
+    "object": "tools/zmqsend.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-30999",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  },
+  "CVE-2026-38350": {
+    "object": "libswscale/output.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-38350",
+    "review": "Official upstream commit aca41d3d9327be4d6ab036f494b700118fcc04e1 backported to 7.1.6 with exact context. Two newer _1-template hunks do not exist in 7.1.6. Native regression and source patch evidence required; scanner finding remains blocking."
+  },
+  "CVE-2026-90816": {
+    "object": "libavformat/hlsproto.o",
+    "reference": "https://security-tracker.debian.org/tracker/CVE-2026-90816",
+    "review": "Check the named compilation unit against native build evidence; absence is not a scanner exclusion."
+  }
+}

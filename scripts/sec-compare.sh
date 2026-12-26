@@ -38,7 +38,12 @@ if grep -Eiq '^pip==' "$out/resolved.txt"; then exit 1; fi
 if [[ $variant == alpine ]]; then
   "${run[@]}" apk info -v > "$out/os-packages.txt"
   "${run[@]}" apk info -a max2tg-ffmpeg-minimal > "$out/ffmpeg-package.txt"
-  if grep -E '^(libxml2|tiff|libtiff|mbedtls)(-|$)' "$out/os-packages.txt"; then exit 1; fi
+  if [[ ${SEC_OCI:-0} == 1 ]]; then
+    "${run[@]}" apk info -a opus > "$out/opus-package.txt"
+    "${run[@]}" cat /usr/share/licenses/opus/COPYING > "$out/opus-license.txt"
+    cmp security/licenses/opus-1.6.1-COPYING.txt "$out/opus-license.txt"
+  fi
+  if grep -E '^(libxml2|tiff|libtiff|mbedtls|libvpx)(-|$)' "$out/os-packages.txt"; then exit 1; fi
 else
   "${run[@]}" dpkg-query -W > "$out/os-packages.txt"
   "${run[@]}" dpkg-query -s max2tg-ffmpeg-minimal > "$out/ffmpeg-package.txt"
@@ -46,6 +51,9 @@ else
 fi
 "${run[@]}" ffmpeg -version > "$out/ffmpeg.txt"
 "${run[@]}" ffmpeg -protocols > "$out/ffmpeg-protocols.txt"
+for capability in decoders encoders filters demuxers muxers; do
+  "${run[@]}" ffmpeg "-$capability" > "$out/ffmpeg-$capability.txt"
+done
 "${run[@]}" ffmpeg -L > "$out/runtime-license.txt" 2>&1
 grep -qi 'Lesser General Public License' "$out/runtime-license.txt"
 if grep -Eq -- '--enable-(gpl|nonfree)' "$out/ffmpeg.txt"; then exit 1; fi
@@ -54,18 +62,42 @@ docker build -f "$dockerfile" "${args[@]}" --target ffmpeg-source --output "type
 cp "$dockerfile" "$out/ffmpeg-source/Dockerfile"
 (cd "$out/ffmpeg-source" && sha256sum -c SHA256SUMS && sha256sum Dockerfile >> SHA256SUMS)
 bench_rc=0
-docker run --rm -i --network none --cpus 2 --memory 768m --cap-drop ALL --security-opt no-new-privileges "$id" \
-  python - < scripts/sec-benchmark.py > "$out/benchmark.json" || bench_rc=$?
+docker run --rm -i --network none --cpus 2 --memory 768m --cap-drop ALL --security-opt no-new-privileges \
+  --mount "type=bind,src=$(pwd)/tests/fixtures,dst=/fixtures,readonly" \
+  "$id" python - < scripts/sec-benchmark.py > "$out/benchmark.json" || bench_rc=$?
 printf '%s\n' "$bench_rc" > "$out/benchmark.exit"
 # Do not terminate early on findings; preserve both complete scanner reports.
 python_rc=0
 "$RUNNER_TEMP/audit-venv/bin/pip-audit" --strict --no-deps --disable-pip --progress-spinner off -r "$out/resolved.txt" -f json -o "$out/python.json" || python_rc=$?
 printf '%s\n' "$python_rc" > "$out/python.exit"
+scan=(--image-src docker "$image")
+if [[ $variant == alpine && ${SEC_OCI:-0} == 1 ]]; then
+  archive="$(mktemp "$RUNNER_TEMP/sec-docker-save-XXXXXX.tar")"
+  docker save -o "$archive" "$id"
+  python3 scripts/sec-oci-export.py "$archive" "$out/oci" "$id"
+  rm -f "$archive"
+  # Bind compiled-source evidence to the actual installed executable.
+  "${run[@]}" sh -ec 'sha256sum /usr/bin/ffmpeg | cut -d " " -f 1' > "$out/runtime-ffmpeg.sha256"
+  cmp "$out/ffmpeg-source/ffmpeg-binary.sha256" "$out/runtime-ffmpeg.sha256"
+  # Exercise the Pillow backport on this exact runtime ID, not only the test stage.
+  docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges "$id" \
+    python - < scripts/sec-runtime-pillow.py > "$out/runtime-pillow.txt"
+  python3 scripts/sec-oci-verify.py "$out/oci" "$id" > "$out/oci-identity.json"
+  digest="$(jq -er .manifest_digest "$out/oci-identity.json")"
+  scan=(--input "$out/oci@$digest")
+fi
 trivy_rc=0
-"$RUNNER_TEMP/trivy" image --image-src docker --scanners vuln --pkg-types os,library --exit-code 1 --exit-on-eol 1 --timeout 10m --format json --output "$out/image-vuln.json" "$image" || trivy_rc=$?
+"$RUNNER_TEMP/trivy" image --scanners vuln --pkg-types os,library --exit-code 1 --exit-on-eol 1 --timeout 10m --format json --output "$out/image-vuln.json" "${scan[@]}" || trivy_rc=$?
 printf '%s\n' "$trivy_rc" > "$out/trivy.exit"
-"$RUNNER_TEMP/trivy" image --image-src docker --format cyclonedx --output "$out/sbom.cdx.json" "$image"
+"$RUNNER_TEMP/trivy" image --format cyclonedx --output "$out/sbom.cdx.json" "${scan[@]}"
 jq -e 'any(.components[]; .name == "max2tg-ffmpeg-minimal")' "$out/sbom.cdx.json"
+if [[ $variant == alpine && ${SEC_OCI:-0} == 1 ]]; then
+  python3 scripts/sec-oci-verify.py "$out/oci" "$id" > "$out/oci-identity-after.json"
+  cmp "$out/oci-identity.json" "$out/oci-identity-after.json"
+  jq -e --arg id "$id" '.Metadata.ImageID == $id' "$out/image-vuln.json"
+  printf '%s\n' "${GITHUB_SHA:?}" > "$out/source-commit.txt"
+  (cd "$out" && sha256sum oci-identity.json oci-identity-after.json image-vuln.json sbom.cdx.json python.json resolved.txt image-id.txt source-commit.txt ffmpeg-source/SHA256SUMS runtime-ffmpeg.sha256 runtime-pillow.txt runtime-license.txt opus-license.txt opus-package.txt ffmpeg-package.txt benchmark.json test.exit build.exit benchmark.exit python.exit trivy.exit > scan-evidence.sha256)
+fi
 test "$(docker image inspect --format '{{.Id}}' "$image")" = "$id"
 jq -e '(.Results | type) == "array"' "$out/image-vuln.json"
 jq -r '.Results[]? | .Target as $target | .Vulnerabilities[]? | [$target,.PkgName,.InstalledVersion,.VulnerabilityID,.Severity,(.FixedVersion // "")] | @tsv' "$out/image-vuln.json" > "$out/findings.tsv"

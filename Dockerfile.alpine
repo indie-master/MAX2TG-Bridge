@@ -39,19 +39,28 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --progress-bar off -r requirements.txt
 
 FROM python-base AS ffmpeg-builder
-RUN apk add --no-cache alpine-sdk linux-headers nasm pkgconf opus-dev libvpx-dev
+RUN apk add --no-cache alpine-sdk linux-headers nasm pkgconf opus-dev patch
 WORKDIR /build
 COPY --from=source-download /ffmpeg-source/ /build/ffmpeg-source/
 COPY --from=source-download /evidence/ /evidence/
 COPY security/alpine/APKBUILD /build/APKBUILD
+COPY security/alpine/hflip-regression.c /evidence/hflip-regression.c
+COPY security/patches/ffmpeg-cve-2026-38350.patch /evidence/ffmpeg-cve-2026-38350.patch
+COPY security/patches/ffmpeg-cve-2026-151033.patch /evidence/ffmpeg-cve-2026-151033.patch
+COPY security/licenses/opus-1.6.1-COPYING.txt /evidence/opus-1.6.1-COPYING.txt
+RUN set -eu; \
+    printf '%s  %s\n' 2e0e18be87b0518daed3388ef0f6136e6cc884255e8a5427de74377410382607 /evidence/ffmpeg-cve-2026-38350.patch | sha256sum -c -; \
+    printf '%s  %s\n' 17052a73dcacdcb0dca51ae627a75c34c2e5193ffdca669beb9d44b09a618b2d /evidence/ffmpeg-cve-2026-151033.patch | sha256sum -c -; \
+    cd /build/ffmpeg-source; patch --batch --forward --fuzz=0 -p1 < /evidence/ffmpeg-cve-2026-38350.patch; \
+    patch --batch --forward --fuzz=0 -p1 < /evidence/ffmpeg-cve-2026-151033.patch
 # Build and sign a local package; only its public key enters runtime.
 RUN set -eu; \
     abuild-keygen -a -n; \
     cp /root/.config/abuild/*.pub /etc/apk/keys/; \
     export REPODEST=/packages; mkdir -p "$REPODEST"; abuild -F -r; \
     mkdir /out; \
-    find "$REPODEST" -type f -name 'max2tg-ffmpeg-minimal-7.1.6-r1.apk' -exec cp {} /out/ \;; \
-    test -s /out/max2tg-ffmpeg-minimal-7.1.6-r1.apk; \
+    find "$REPODEST" -type f -name 'max2tg-ffmpeg-minimal-7.1.6-r4.apk' -exec cp {} /out/ \;; \
+    test -s /out/max2tg-ffmpeg-minimal-7.1.6-r4.apk; \
     cp /root/.config/abuild/*.pub /out/; \
     grep -qi 'Lesser General Public License' /evidence/license.txt; \
     cp APKBUILD /evidence/; cd /evidence; sha256sum * > SHA256SUMS
@@ -61,12 +70,13 @@ COPY --from=ffmpeg-builder /evidence/ /
 
 FROM python-base AS base
 ENV PYTHONUNBUFFERED=1
-COPY --from=ffmpeg-builder /out/ /tmp/ffmpeg-apk/
-RUN set -eu; \
+RUN --mount=type=bind,from=ffmpeg-builder,source=/out,target=/tmp/ffmpeg-apk,readonly set -eu; \
     cp /tmp/ffmpeg-apk/*.pub /etc/apk/keys/; \
-    apk add --no-cache /tmp/ffmpeg-apk/max2tg-ffmpeg-minimal-7.1.6-r1.apk rlottie libjpeg-turbo zlib libwebp libwebpdemux libwebpmux openjpeg freetype lcms2; \
+    apk add --no-cache /tmp/ffmpeg-apk/max2tg-ffmpeg-minimal-7.1.6-r4.apk rlottie libjpeg-turbo zlib libwebp libwebpdemux libwebpmux openjpeg freetype lcms2; \
     for key in /tmp/ffmpeg-apk/*.pub; do rm "/etc/apk/keys/$(basename "$key")"; done; \
-    rm -rf /tmp/ffmpeg-apk; ffmpeg -version; ldd /usr/bin/ffmpeg
+    ffmpeg -version; ldd /usr/bin/ffmpeg
+COPY --from=ffmpeg-builder /evidence/opus-1.6.1-COPYING.txt /usr/share/licenses/opus/COPYING
+RUN apk info -v | grep -E '^opus-1\.6\.1-r[0-9]+$'
 WORKDIR /app
 COPY --from=builder /usr/local/lib/python3.12/site-packages/ /usr/local/lib/python3.12/site-packages/
 COPY app /app/app

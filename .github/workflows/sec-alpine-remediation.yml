@@ -1,0 +1,135 @@
+name: SEC Alpine digest-bound candidate
+on:
+  push:
+    branches: ['security/rc-1.2.0-alpine-remediation']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sec-alpine-remediation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    name: Native comparison (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+            asset: Linux-64bit
+            sha256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            asset: Linux-ARM64
+            sha256: fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Native bases and tools
+        env:
+          ASSET: ${{ matrix.asset }}
+          DIGEST: ${{ matrix.sha256 }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          case "$ARCH" in amd64) test "$(uname -m)" = x86_64 ;; arm64) test "$(uname -m)" = aarch64 ;; *) exit 1 ;; esac
+          docker pull python:3.12-slim-trixie
+          docker pull python:3.12-alpine3.25
+          printf 'DEBIAN_BASE=%s\n' "$(docker image inspect --format '{{index .RepoDigests 0}}' python:3.12-slim-trixie)" >> "$GITHUB_ENV"
+          printf 'ALPINE_BASE=%s\n' "$(docker image inspect --format '{{index .RepoDigests 0}}' python:3.12-alpine3.25)" >> "$GITHUB_ENV"
+          archive="trivy_0.77.0_${ASSET}.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/$archive" -o "$RUNNER_TEMP/$archive"
+          printf '%s  %s\n' "$DIGEST" "$RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" trivy
+          python3 -m venv "$RUNNER_TEMP/audit-venv"
+          "$RUNNER_TEMP/audit-venv/bin/pip" install --disable-pip-version-check pip-audit==2.10.1
+      - name: Debian reference (strict)
+        run: bash scripts/sec-compare.sh debian "$RUNNER_TEMP/sec-evidence/debian"
+      - name: Alpine experiment (strict)
+        if: ${{ !cancelled() }}
+        env:
+          SEC_OCI: "1"
+        run: bash scripts/sec-compare.sh alpine "$RUNNER_TEMP/sec-evidence/alpine"
+      - name: Compare both images and inherited FFmpeg source findings
+        if: always()
+        run: python3 scripts/sec-compare-report.py "$RUNNER_TEMP/sec-evidence"
+      - name: Verify digest-bound evidence and assess every source finding
+        if: always()
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/sec-evidence"
+          ( cd "$root/alpine" && sha256sum -c scan-evidence.sha256 )
+          python3 scripts/sec-triage.py "$root"
+      - name: Save comparison evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sec-remediation-${{ matrix.arch }}
+          path: ${{ runner.temp }}/sec-evidence/
+          if-no-files-found: error
+          retention-days: 7
+  source:
+    name: Source and configuration audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: OCI integrity negative tests
+        run: |
+          python3 scripts/test-sec-oci-verify.py
+          python3 scripts/test-sec-oci-export.py
+          python3 scripts/test-sec-triage.py
+      - name: Static Python security scan
+        run: |
+          set -euo pipefail
+          mkdir -p audit-source
+          python3 -m venv "$RUNNER_TEMP/bandit-venv"
+          "$RUNNER_TEMP/bandit-venv/bin/pip" install --disable-pip-version-check bandit==1.9.4
+          "$RUNNER_TEMP/bandit-venv/bin/bandit" --ignore-nosec -r app -f json -o audit-source/bandit.json
+      - name: Install verified Trivy
+        id: trivy
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          archive=trivy_0.77.0_Linux-64bit.tar.gz
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/$archive" -o "$RUNNER_TEMP/$archive"
+          printf '%s  %s\n' c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 "$RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" trivy
+      - name: Tracked files configuration and secret scan
+        if: ${{ !cancelled() && steps.trivy.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          mkdir -p audit-source "$RUNNER_TEMP/tracked"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/tracked"
+          status=0
+          "$RUNNER_TEMP/trivy" fs --scanners misconfig,secret --exit-code 1 --format json --output "$RUNNER_TEMP/source-raw.json" "$RUNNER_TEMP/tracked" || status=$?
+          # Never store or echo matched secret material.
+          jq '{Results: [.Results[]? | {Target, Misconfigurations: [.Misconfigurations[]? | {ID,Title,Severity,Status,Resolution}], Secrets: [.Secrets[]? | {RuleID,Category,Severity,StartLine,EndLine}]}]}' "$RUNNER_TEMP/source-raw.json" > audit-source/config-secrets.json
+          rm -f "$RUNNER_TEMP/source-raw.json"
+          exit "$status"
+      - name: Save source security evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: full-audit-source
+          path: audit-source/
+          if-no-files-found: error
+          retention-days: 14
+
+  decision-gate:
+    name: Required Alpine digest security gate
+    if: always()
+    runs-on: ubuntu-24.04
+    needs: [compare, source]
+    steps:
+      - name: Fail closed
+        env:
+          RESULT: ${{ needs.compare.result }}
+          SOURCE: ${{ needs.source.result }}
+        run: test "$RESULT" = success && test "$SOURCE" = success
